@@ -1,0 +1,303 @@
+<Window x:Class="WarCabinet.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="War Cabinet — Mobile Strategic Command"
+        Width="1440" Height="900" MinWidth="1080" MinHeight="720"
+        WindowStartupLocation="CenterScreen">
+    <DockPanel Margin="16">
+        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+            <TextBlock DockPanel.Dock="Left" Text="WAR CABINET" Style="{StaticResource SectionTitle}"
+                       VerticalAlignment="Center" />
+            <TextBlock x:Name="StatusStrip" DockPanel.Dock="Right" Foreground="{StaticResource InkSecondary}"
+                       VerticalAlignment="Center" HorizontalAlignment="Right" />
+        </DockPanel>
+
+        <TabControl x:Name="Tabs" SelectionChanged="OnTabChanged">
+            <!-- Supreme Command -->
+            <TabItem Header="Supreme Command">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="NATIONAL STATUS" Style="{StaticResource Overline}" />
+                                <TextBlock x:Name="NationalStatusText" FontSize="26" FontWeight="SemiBold"
+                                           Foreground="{StaticResource SignalSlate}" Margin="0,6,0,0" />
+                                <TextBlock x:Name="BriefingSummary" Foreground="{StaticResource InkSecondary}"
+                                           Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="DAILY BRIEFING" Style="{StaticResource Overline}" />
+                                <ListBox x:Name="PrioritiesList" Height="140" Margin="0,8,0,8" />
+                                <Button Content="Convene the Cabinet" Click="OnConvene" />
+                                <Button Content="Add Campaign…" Click="OnAddCampaign" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="CAMPAIGN" Style="{StaticResource Overline}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                    <TextBlock Text="Round:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                    <ComboBox x:Name="CampaignCombo" Width="220" SelectionChanged="OnCampaignSelected" />
+                                    <TextBlock Text="Day:" VerticalAlignment="Center" Margin="10,0,6,0" />
+                                    <TextBox x:Name="DayBox" Width="50" />
+                                    <TextBlock Text="Doctrine:" VerticalAlignment="Center" Margin="10,0,6,0" />
+                                    <ComboBox x:Name="DoctrineCombo" Width="130" />
+                                    <Button Content="Apply" Click="OnApplyNation" />
+                                </StackPanel>
+                                <TextBox x:Name="ObjectiveBox" Margin="0,8,8,0" />
+                                <Button Content="Add Objective" Click="OnAddObjective" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Cabinet -->
+            <TabItem Header="Cabinet">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
+                        <Button Content="Convene" Click="OnConvene" />
+                        <TextBlock x:Name="CabinetEvidence" VerticalAlignment="Center"
+                                   Foreground="{StaticResource InkSecondary}" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="220" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ListBox x:Name="DepartmentList" SelectionChanged="OnDepartmentSelected"
+                                 Background="{StaticResource Surface}" Margin="4" />
+                        <ScrollViewer Grid.Column="1">
+                            <StackPanel Margin="10">
+                                <TextBlock x:Name="DepartmentTitle" Style="{StaticResource SectionTitle}" />
+                                <TextBlock x:Name="DepartmentRemit" Foreground="{StaticResource InkSecondary}"
+                                           Margin="0,0,0,10" />
+                                <ListBox x:Name="FindingsList" Height="520" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- Order Centre -->
+            <TabItem Header="Orders">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4">
+                        <Button Content="Approve" Click="OnApprove" />
+                        <Button Content="Reject" Click="OnReject" />
+                        <Button Content="Defer" Click="OnDefer" />
+                        <Button Content="Modified + Approve" Click="OnModifyApprove" />
+                        <Button Content="Mark In Progress" Click="OnInProgress" />
+                        <Button Content="Mark Completed" Click="OnCompleted" />
+                        <Button Content="Mark Failed" Click="OnFailed" />
+                        <Button Content="Approve All Pending" Click="OnApproveAll" />
+                        <Button Content="Expire Stale" Click="OnExpireStale" />
+                    </StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="420" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ListBox x:Name="OrdersList" SelectionChanged="OnOrderSelected" Margin="4" />
+                        <ScrollViewer Grid.Column="1">
+                            <StackPanel Margin="10">
+                                <TextBlock x:Name="OrderTitle" Style="{StaticResource SectionTitle}" />
+                                <TextBlock x:Name="OrderDetail" />
+                                <TextBlock x:Name="OrderSteps" Margin="0,10,0,0" />
+                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                    <TextBlock Text="Revised objective:" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                    <TextBox x:Name="ModifyBox" Width="420" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- Intelligence -->
+            <TabItem Header="Intelligence">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="COLLECT ALL INTELLIGENCE" Style="{StaticResource Overline}" />
+                                <TextBlock Text="Collection is explicit: it starts when you start it, shows a banner while it runs, and stops itself at the timeout. Only permitted screenshots are read; nothing leaves this machine."
+                                           Foreground="{StaticResource InkSecondary}" Margin="0,6,0,10" />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="Capture This Screen…" Click="OnCaptureScreen" />
+                                    <Button Content="Import Screenshots…" Click="OnImportScreenshots" />
+                                    <Button Content="Stop Collection" Click="OnStopCollection" />
+                                    <Button Content="Run OCR on Clipboard" Click="OnClipboardOcr" />
+                                </StackPanel>
+                                <TextBlock x:Name="CollectionBanner" Margin="0,6,0,0"
+                                           Foreground="{StaticResource SignalAmber}" FontWeight="SemiBold" />
+                                <TextBlock x:Name="CollectionLog" Foreground="{StaticResource InkSecondary}" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="CAPTURE HINTS" Style="{StaticResource Overline}" />
+                                <TextBlock x:Name="CaptureHints" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Combat Calculator -->
+            <TabItem Header="Combat">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                    <Grid Margin="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource Card}" Margin="0,0,8,0">
+                            <StackPanel>
+                                <TextBlock Text="ATTACKER" Style="{StaticResource Overline}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <ComboBox x:Name="AttackerUnit" Width="150" />
+                                    <TextBox x:Name="AttackerLevel" Width="40" ToolTip="Level" />
+                                    <TextBox x:Name="AttackerCount" Width="50" ToolTip="Count" />
+                                    <Button Content="Add" Click="OnAddAttackerUnit" />
+                                    <Button Content="Clear" Click="OnClearAttacker" />
+                                </StackPanel>
+                                <ListBox x:Name="AttackerList" Height="120" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Terrain:" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="AttackerTerrain" Width="120" />
+                                    <CheckBox x:Name="AttackerCore" Content="Core province"
+                                              Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Fort:" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <TextBox x:Name="AttackerFort" Width="44" ToolTip="Fortification reduction 0-0.95" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}" Grid.Column="1">
+                            <StackPanel>
+                                <TextBlock Text="DEFENDER" Style="{StaticResource Overline}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <ComboBox x:Name="DefenderUnit" Width="150" />
+                                    <TextBox x:Name="DefenderLevel" Width="40" ToolTip="Level" />
+                                    <TextBox x:Name="DefenderCount" Width="50" ToolTip="Count" />
+                                    <Button Content="Add" Click="OnAddDefenderUnit" />
+                                    <Button Content="Clear" Click="OnClearDefender" />
+                                </StackPanel>
+                                <ListBox x:Name="DefenderList" Height="120" />
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Terrain:" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="DefenderTerrain" Width="120" />
+                                    <CheckBox x:Name="DefenderCore" Content="Core province"
+                                              Foreground="{StaticResource Ink}" VerticalAlignment="Center" />
+                                    <TextBlock Text="Fort:" VerticalAlignment="Center" Margin="8,0,0,0" />
+                                    <TextBox x:Name="DefenderFort" Width="44" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <StackPanel Margin="4">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Stance:" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="StanceCombo" Width="160" />
+                                    <TextBlock Text="Iterations:" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                    <TextBox x:Name="IterationsBox" Width="70" />
+                                    <TextBlock Text="Seed:" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                    <TextBox x:Name="SeedBox" Width="80" />
+                                    <Button Content="Simulate" Click="OnSimulate" />
+                                </StackPanel>
+                                <TextBlock x:Name="SimulationResult" FontSize="16" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Campaigns / reports -->
+            <TabItem Header="Campaigns">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="CAMPAIGNS" Style="{StaticResource Overline}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <TextBox x:Name="NewCampaignName" Width="220" />
+                                    <ComboBox x:Name="NewCampaignDoctrine" Width="130" />
+                                    <Button Content="New Round" Click="OnAddCampaign" />
+                                    <Button Content="Delete Round" Click="OnDeleteCampaign" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="Export Campaign…" Click="OnExportCampaign" />
+                                    <Button Content="Import Campaign…" Click="OnImportCampaign" />
+                                    <Button Content="Share on Local Network" Click="OnStartLanShare" />
+                                    <Button Content="Stop Sharing" Click="OnStopLanShare" />
+                                </StackPanel>
+                                <TextBlock x:Name="CampaignReport" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="CAMPAIGN TIMELINE" Style="{StaticResource Overline}" />
+                                <ListBox x:Name="TimelineList" Height="300" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="REPORTS" Style="{StaticResource Overline}" />
+                                <ListBox x:Name="ReportsList" Height="300" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+
+            <!-- Settings and diagnostics -->
+            <TabItem Header="Settings">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="4">
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="EMERGENCY STOP" Style="{StaticResource Overline}" />
+                                <TextBlock Text="While engaged, no order can be approved and the cabinet is muted: every recommendation becomes a note for the file."
+                                           Foreground="{StaticResource InkSecondary}" Margin="0,6,0,8" />
+                                <CheckBox x:Name="EmergencyStopBox" Content="Engage the emergency stop"
+                                          Foreground="{StaticResource Ink}" Click="OnEmergencyStopToggled" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="SETTINGS" Style="{StaticResource Overline}" />
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <TextBlock Text="Order expiry (minutes):" VerticalAlignment="Center" />
+                                    <TextBox x:Name="ExpiryBox" Width="70" />
+                                    <TextBlock Text="Monte Carlo iterations:" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                    <TextBox x:Name="SimIterationsBox" Width="80" />
+                                    <Button Content="Save" Click="OnSaveSettings" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="DIAGNOSTICS" Style="{StaticResource Overline}" />
+                                <TextBlock x:Name="DiagnosticsText" Margin="0,6,0,0" />
+                                <Button Content="Run Diagnostics" Click="OnRunDiagnostics" />
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource Card}">
+                            <StackPanel>
+                                <TextBlock Text="ABOUT" Style="{StaticResource Overline}" />
+                                <TextBlock Text="War Cabinet advises; it never acts. Orders are carried out by the Supreme Commander through guided steps. No game credentials are requested, no automation against the game is performed, and nothing leaves this machine unless you share it."
+                                           Foreground="{StaticResource InkSecondary}" Margin="0,6,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

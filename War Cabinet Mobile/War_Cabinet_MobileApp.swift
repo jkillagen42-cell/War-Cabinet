@@ -9,7 +9,7 @@ import SwiftUI
 struct War_Cabinet_MobileApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            RootView()
         }
     }
 }

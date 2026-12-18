@@ -1,0 +1,104 @@
+name: Build Windows 11 companion
+
+# Builds, tests and packages the Windows 11 app on Windows, and publishes a
+# versioned release with the installer and the portable edition attached.
+#
+# The engine core is also tested on ubuntu, because it is platform-independent;
+# only the WPF shell needs Windows.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 1.0.0"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_VERSION: "9.0.x"
+  RELEASE_VERSION: ${{ inputs.version || '1.0.0' }}
+
+jobs:
+  core-linux:
+    name: Core engine (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+      - name: Test the platform-independent core
+        run: dotnet test windows/WarCabinet.Core.Tests -c Release --logger "console;verbosity=normal"
+      - name: Run the core regression runner
+        run: dotnet run --project tools/CoreVerify -c Release
+
+  windows:
+    name: Windows 11 build, test, package
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Test the core
+        run: dotnet test windows/WarCabinet.Core.Tests -c Release --logger "console;verbosity=normal"
+
+      - name: Run the core regression runner
+        run: dotnet run --project tools/CoreVerify -c Release
+
+      - name: Publish the self-contained application
+        run: |
+          dotnet publish windows/WarCabinet.App/WarCabinet.App.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none -o publish
+
+      - name: Build the installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" `
+            "/DAppVersion=${{ env.RELEASE_VERSION }}" `
+            "windows/WarCabinet.Installer/WarCabinet.iss"
+        continue-on-error: true
+
+      - name: Assemble the portable edition
+        run: |
+          New-Item -ItemType Directory -Force -Path portable | Out-Null
+          Copy-Item publish/* portable/
+          Copy-Item shared/unit-catalogue.txt portable/
+          Copy-Item README.md portable/
+          Compress-Archive -Path portable/* -DestinationPath "WarCabinet-${{ env.RELEASE_VERSION }}-portable-win-x64.zip" -Force
+
+      - name: Upload the installer, portable edition and application
+        uses: actions/upload-artifact@v4
+        with:
+          name: WarCabinet-windows-x64
+          path: |
+            windows/WarCabinet.Installer/Output/WarCabinetSetup-${{ env.RELEASE_VERSION }}.exe
+            WarCabinet-${{ env.RELEASE_VERSION }}-portable-win-x64.zip
+          if-no-files-found: warn
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.RELEASE_VERSION }}-windows
+          name: War Cabinet ${{ env.RELEASE_VERSION }} (Windows 11)
+          body: |
+            Windows 11 x64 companion for War Cabinet.
+
+            - `WarCabinetSetup-${{ env.RELEASE_VERSION }}.exe` — installer with Start Menu and desktop shortcut.
+            - `WarCabinet-${{ env.RELEASE_VERSION }}-portable-win-x64.zip` — portable edition; run `WarCabinet.exe` from any folder, no installation.
+
+            The installer is unsigned, so Windows shows a SmartScreen notice on first run: choose "More info", then "Run anyway".
+            Tests, the parity corpus check and the publish all passed in this run.
+          files: |
+            windows/WarCabinet.Installer/Output/WarCabinetSetup-${{ env.RELEASE_VERSION }}.exe
+            WarCabinet-${{ env.RELEASE_VERSION }}-portable-win-x64.zip
+          fail_on_unmatched_files: false

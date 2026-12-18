@@ -1,0 +1,257 @@
+namespace WarCabinet.Core;
+
+/// <summary>The player's own nation, as recorded for a campaign round.</summary>
+public sealed class NationProfile
+{
+    public string Name { get; set; } = "Unnamed Nation";
+    public Doctrine Doctrine { get; set; } = Doctrine.Allies;
+    public int DayOfGame { get; set; } = 1;
+    public int VictoryPoints { get; set; }
+    public int ProvinceCount { get; set; }
+    public bool IsPremium { get; set; }
+
+    public static NationProfile Unknown() => new();
+}
+
+/// <summary>One province the player owns or has observed.</summary>
+public sealed class ProvinceRecord
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    public bool IsCapital { get; set; }
+    public bool IsUrban { get; set; }
+
+    /// <summary>0...100.</summary>
+    public double Morale { get; set; }
+
+    /// <summary>The resource this province produces, if any.</summary>
+    public ResourceType? Produces { get; set; }
+
+    public Terrain Terrain { get; set; } = Terrain.Plains;
+
+    /// <summary>Buildings known to exist. Empty when unobserved.</summary>
+    public List<BuildingRecord> Buildings { get; set; } = [];
+
+    /// <summary>True when this province has been seen on a friendly-territory screen.</summary>
+    public bool IsOwned { get; set; }
+
+    /// <summary>How the record was obtained.</summary>
+    public Provenance Provenance { get; set; } = Provenance.Observed;
+
+    /// <summary>When this record was last confirmed on screen.</summary>
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public int FortificationLevel =>
+        Buildings
+            .Where(building =>
+                building.Name.Contains("fortification", StringComparison.OrdinalIgnoreCase) ||
+                building.Name.Contains("bunker", StringComparison.OrdinalIgnoreCase))
+            .Select(building => building.Level)
+            .DefaultIfEmpty(0)
+            .Max();
+
+    /// <summary>
+    /// The game's fortification damage reduction. Each level adds roughly 10%,
+    /// capped at the value the wiki's protection panel reports for a maxed
+    /// fortification.
+    /// </summary>
+    public double FortificationReduction => Math.Min(0.5, FortificationLevel * 0.1);
+
+    /// <summary>Provinces at or below this morale are at risk of uprising.</summary>
+    public bool IsMoraleCritical => Morale < 40;
+}
+
+public sealed class BuildingRecord
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    public int Level { get; set; }
+    public int MaxLevel { get; set; }
+
+    public bool IsMaxed => Level >= MaxLevel;
+    public string DisplayName => Level > 0 ? $"{Name} L{Level}" : Name;
+}
+
+/// <summary>An army recorded from the map or an army panel.</summary>
+public sealed class ArmyRecord
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    public string Owner { get; set; } = "";
+    public Doctrine Doctrine { get; set; } = Doctrine.Allies;
+    public bool IsFriendly { get; set; }
+    public List<ArmyUnit> Units { get; set; } = [];
+    public Terrain Terrain { get; set; } = Terrain.Plains;
+
+    /// <summary>Province the army is standing in, when known.</summary>
+    public string? ProvinceName { get; set; }
+
+    /// <summary>Destination and arrival, when the army is moving.</summary>
+    public string? Destination { get; set; }
+
+    public DateTimeOffset? ArrivalAt { get; set; }
+
+    public Provenance Provenance { get; set; } = Provenance.Observed;
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public int TotalUnits => Units.Sum(unit => unit.Count);
+
+    public Army AsCombatArmy() =>
+        new(Name, Doctrine, Units, Terrain, inCoreProvince: false, fortificationReduction: 0);
+}
+
+/// <summary>Where an intelligence report came from.</summary>
+public enum IntelSource
+{
+    DirectObservation,
+    EspionageReport,
+    SharedIntelligence,
+    Inference,
+}
+
+/// <summary>
+/// Something the player has learned about an opponent.
+/// </summary>
+/// <remarks>
+/// The distinction between IsConfirmed and an estimate is the whole point of
+/// this type: the Intelligence general must never present an inference as a
+/// sighting.
+/// </remarks>
+public sealed class IntelReport
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Subject { get; set; } = "";
+    public string Summary { get; set; } = "";
+
+    /// <summary>
+    /// Confirmed means the player's own screen showed it, or an in-game
+    /// espionage report stated it.
+    /// </summary>
+    public bool IsConfirmed { get; set; }
+
+    public IntelSource Source { get; set; } = IntelSource.Inference;
+    public int DayOfGame { get; set; }
+    public DateTimeOffset RecordedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>Resource stock and hourly income, as read from the resource bar.</summary>
+public sealed class EconomySnapshot
+{
+    public Dictionary<ResourceType, double> Stock { get; set; } = [];
+    public Dictionary<ResourceType, double> HourlyIncome { get; set; } = [];
+    public Provenance Provenance { get; set; } = Provenance.Unreadable;
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.MinValue;
+
+    public double? StockOf(ResourceType resource) =>
+        Stock.TryGetValue(resource, out var value) ? value : null;
+
+    public double? IncomeOf(ResourceType resource) =>
+        HourlyIncome.TryGetValue(resource, out var value) ? value : null;
+
+    public bool IsEmpty => Stock.Count == 0 && HourlyIncome.Count == 0;
+
+    public static EconomySnapshot Unknown() => new();
+}
+
+/// <summary>A unit or building currently in a production queue.</summary>
+public sealed class ProductionItem
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string ItemName { get; set; } = "";
+    public string CityName { get; set; } = "";
+    public DateTimeOffset? CompletesAt { get; set; }
+    public int Quantity { get; set; } = 1;
+    public bool IsBuilding { get; set; }
+}
+
+/// <summary>A record of one collection session.</summary>
+public sealed class CollectionRecord
+{
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset EndedAt { get; set; }
+    public int FramesRead { get; set; }
+    public int FramesUnreadable { get; set; }
+    public int RecordsCreated { get; set; }
+    public int RecordsUpdated { get; set; }
+
+    public TimeSpan Duration => EndedAt - StartedAt;
+}
+
+/// <summary>
+/// One game round. Separate rounds are separate campaigns, because the game
+/// itself keeps them apart and mixing their intelligence would be worse than
+/// keeping none.
+/// </summary>
+public sealed class Campaign
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = "";
+    public NationProfile Nation { get; set; } = NationProfile.Unknown();
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public List<ProvinceRecord> Provinces { get; set; } = [];
+    public List<ArmyRecord> Armies { get; set; } = [];
+    public List<IntelReport> Intel { get; set; } = [];
+    public EconomySnapshot Economy { get; set; } = EconomySnapshot.Unknown();
+    public List<ProductionItem> Production { get; set; } = [];
+
+    /// <summary>
+    /// Standing orders from the Supreme Commander, which every general reads
+    /// before forming a recommendation.
+    /// </summary>
+    public List<string> Objectives { get; set; } = [];
+
+    /// <summary>The last time intelligence was collected, and how much arrived.</summary>
+    public CollectionRecord? LastCollection { get; set; }
+
+    public IEnumerable<ArmyRecord> FriendlyArmies => Armies.Where(army => army.IsFriendly);
+
+    public IEnumerable<ArmyRecord> EnemyArmies => Armies.Where(army => !army.IsFriendly);
+
+    public IEnumerable<ProvinceRecord> OwnedProvinces => Provinces.Where(province => province.IsOwned);
+
+    public double? AverageMorale
+    {
+        get
+        {
+            var owned = OwnedProvinces.ToList();
+            if (owned.Count == 0) return null;
+            return owned.Sum(province => province.Morale) / owned.Count;
+        }
+    }
+
+    /// <summary>Provinces that need attention, worst first.</summary>
+    public IReadOnlyList<ProvinceRecord> CriticalProvinces =>
+        OwnedProvinces
+            .Where(province => province.IsMoraleCritical)
+            .OrderBy(province => province.Morale)
+            .ToArray();
+
+    /// <summary>Total units fielded, across all friendly armies.</summary>
+    public int FriendlyUnitCount => FriendlyArmies.Sum(army => army.TotalUnits);
+
+    /// <summary>The armour-class mix of the player's whole army, by unit count.</summary>
+    public Dictionary<ArmorClass, int> FriendlyComposition()
+    {
+        var counts = new Dictionary<ArmorClass, int>();
+        foreach (var army in FriendlyArmies)
+        {
+            foreach (var unit in army.Units)
+            {
+                var record = UnitCatalogueRegistry.Shared
+                    .Resolve(unit.Unit, unit.Level, army.Doctrine).RecordOrNull;
+                if (record is null) continue;
+                counts[record.ArmorClass] = counts.GetValueOrDefault(record.ArmorClass) + unit.Count;
+            }
+        }
+        return counts;
+    }
+
+    public static Campaign Create(string name, Doctrine doctrine = Doctrine.Allies)
+    {
+        var nation = NationProfile.Unknown();
+        nation.Doctrine = doctrine;
+        return new Campaign { Name = name, Nation = nation };
+    }
+}
