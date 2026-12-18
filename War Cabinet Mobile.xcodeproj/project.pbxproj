@@ -6,6 +6,13 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		09AC16830F5A4BCF1EC41D4B /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B636FA9F1F60164E037C015 /* SampleHandler.swift */; };
+		17E7B3F0ABCAADDCBD7986E6 /* War Cabinet Import.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 4AE8873687DAD47467DA28BF /* War Cabinet Import.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		B46EE1320E4FE66F0AD0EAAF /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 409653DA8B4D7B6E996FC9EA /* ShareViewController.swift */; };
+		FBFD4FD6EC862F3C87297402 /* War Cabinet Capture.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 1B15DF8B814D4A360ECF556A /* War Cabinet Capture.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		0A0000000000000000000021 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -21,16 +28,54 @@
 			remoteGlobalIDString = 0A0000000000000000000006;
 			remoteInfo = "War Cabinet Mobile";
 		};
+		3A0413FFDD507E8251DA78EA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 1AB6B44175C931EDE8EB245D;
+			remoteInfo = "War Cabinet Import";
+		};
+		AC2499916C30CC4480D14D39 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EEA46E00D4AD34B4393294BA;
+			remoteInfo = "War Cabinet Capture";
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A63C12555F05E570C8E69C8B /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				FBFD4FD6EC862F3C87297402 /* War Cabinet Capture.appex in Embed App Extensions */,
+				17E7B3F0ABCAADDCBD7986E6 /* War Cabinet Import.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0A0000000000000000000003 /* War Cabinet Mobile.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "War Cabinet Mobile.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000023 /* War Cabinet MobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "War Cabinet MobileTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		0A0000000000000000000033 /* War Cabinet MobileUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "War Cabinet MobileUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		12C4C031AA68FE5F80E60BB5 /* War Cabinet Capture.entitlements */ = {isa = PBXFileReference; explicitFileType = text.plist.entitlements; lastKnownFileType = text.plist.entitlements; name = "War Cabinet Capture.entitlements"; path = "War Cabinet Capture.entitlements"; sourceTree = "<group>"; };
+		1B15DF8B814D4A360ECF556A /* War Cabinet Capture.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; name = "War Cabinet Capture.appex"; path = "War Cabinet Capture.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		2B636FA9F1F60164E037C015 /* SampleHandler.swift */ = {isa = PBXFileReference; explicitFileType = sourcecode.swift; lastKnownFileType = sourcecode.swift; name = SampleHandler.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
+		409653DA8B4D7B6E996FC9EA /* ShareViewController.swift */ = {isa = PBXFileReference; explicitFileType = sourcecode.swift; lastKnownFileType = sourcecode.swift; name = ShareViewController.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		4AE8873687DAD47467DA28BF /* War Cabinet Import.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; name = "War Cabinet Import.appex"; path = "War Cabinet Import.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
+		56D7CBB510E0B1E06449CFE7 /* War Cabinet Import.entitlements */ = {isa = PBXFileReference; explicitFileType = text.plist.entitlements; lastKnownFileType = text.plist.entitlements; name = "War Cabinet Import.entitlements"; path = "War Cabinet Import.entitlements"; sourceTree = "<group>"; };
+		859EB557D4F59049AB48052D /* Info.plist */ = {isa = PBXFileReference; explicitFileType = text.plist; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
+		9FA29A4D2B6738CAFCF74498 /* War Cabinet Mobile.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = "War Cabinet Mobile.entitlements"; path = "War Cabinet Mobile/War Cabinet Mobile.entitlements"; sourceTree = "<group>"; };
+		CE783307EE071F4778DCBFEB /* Info.plist */ = {isa = PBXFileReference; explicitFileType = text.plist; lastKnownFileType = text.plist.xml; name = Info.plist; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		0A0000000000000000000011 /* Exceptions for "War Cabinet Mobile" folder in "War Cabinet Mobile" target */ = {
+		0A0000000000000000000011 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
@@ -43,7 +88,7 @@
 		0A0000000000000000000005 /* War Cabinet Mobile */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				0A0000000000000000000011 /* Exceptions for "War Cabinet Mobile" folder in "War Cabinet Mobile" target */,
+				0A0000000000000000000011 /* PBXFileSystemSynchronizedBuildFileExceptionSet */,
 			);
 			path = "War Cabinet Mobile";
 			sourceTree = "<group>";
@@ -82,6 +127,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		8D465C36DD69BAE4ADD9B0E2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F6B50B6DE4112D63315FA8E9 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -92,6 +151,9 @@
 				0A0000000000000000000025 /* War Cabinet MobileTests */,
 				0A0000000000000000000035 /* War Cabinet MobileUITests */,
 				0A0000000000000000000004 /* Products */,
+				9FA29A4D2B6738CAFCF74498 /* War Cabinet Mobile.entitlements */,
+				4CAD6F98883509E11C0D70DC /* War Cabinet Capture */,
+				BEFAA195309EDAAA2C28F4F3 /* War Cabinet Import */,
 			);
 			sourceTree = "<group>";
 		};
@@ -101,8 +163,32 @@
 				0A0000000000000000000003 /* War Cabinet Mobile.app */,
 				0A0000000000000000000023 /* War Cabinet MobileTests.xctest */,
 				0A0000000000000000000033 /* War Cabinet MobileUITests.xctest */,
+				1B15DF8B814D4A360ECF556A /* War Cabinet Capture.appex */,
+				4AE8873687DAD47467DA28BF /* War Cabinet Import.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		4CAD6F98883509E11C0D70DC /* War Cabinet Capture */ = {
+			isa = PBXGroup;
+			children = (
+				2B636FA9F1F60164E037C015 /* SampleHandler.swift */,
+				CE783307EE071F4778DCBFEB /* Info.plist */,
+				12C4C031AA68FE5F80E60BB5 /* War Cabinet Capture.entitlements */,
+			);
+			name = "War Cabinet Capture";
+			path = "War Cabinet Capture";
+			sourceTree = "<group>";
+		};
+		BEFAA195309EDAAA2C28F4F3 /* War Cabinet Import */ = {
+			isa = PBXGroup;
+			children = (
+				409653DA8B4D7B6E996FC9EA /* ShareViewController.swift */,
+				859EB557D4F59049AB48052D /* Info.plist */,
+				56D7CBB510E0B1E06449CFE7 /* War Cabinet Import.entitlements */,
+			);
+			name = "War Cabinet Import";
+			path = "War Cabinet Import";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -115,10 +201,13 @@
 				0A0000000000000000000007 /* Sources */,
 				0A0000000000000000000008 /* Frameworks */,
 				0A0000000000000000000009 /* Resources */,
+				A63C12555F05E570C8E69C8B /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				7A3CC64CCCC4200F9EBFE099 /* PBXTargetDependency */,
+				5D8BD56D4AC36C1B8450A235 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0A0000000000000000000005 /* War Cabinet Mobile */,
@@ -176,6 +265,44 @@
 			productReference = 0A0000000000000000000033 /* War Cabinet MobileUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		1AB6B44175C931EDE8EB245D /* War Cabinet Import */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A8599CF38506BC7E9C42C044 /* Build configuration list for PBXNativeTarget "War Cabinet Import" */;
+			buildPhases = (
+				15EF0649CACA6EC6A5924BA5 /* Sources */,
+				8D465C36DD69BAE4ADD9B0E2 /* Frameworks */,
+				0B868C61B0C8FAA0E6BD5040 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "War Cabinet Import";
+			packageProductDependencies = (
+			);
+			productName = "War Cabinet Import";
+			productReference = 4AE8873687DAD47467DA28BF /* War Cabinet Import.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		EEA46E00D4AD34B4393294BA /* War Cabinet Capture */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E1DC53842F7FFE2AECB6D9FC /* Build configuration list for PBXNativeTarget "War Cabinet Capture" */;
+			buildPhases = (
+				E7B75D1285E85962C3A7801E /* Sources */,
+				F6B50B6DE4112D63315FA8E9 /* Frameworks */,
+				0E268BB7BE93EEEB9499194D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "War Cabinet Capture";
+			packageProductDependencies = (
+			);
+			productName = "War Cabinet Capture";
+			productReference = 1B15DF8B814D4A360ECF556A /* War Cabinet Capture.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -216,6 +343,8 @@
 				0A0000000000000000000006 /* War Cabinet Mobile */,
 				0A0000000000000000000026 /* War Cabinet MobileTests */,
 				0A0000000000000000000036 /* War Cabinet MobileUITests */,
+				EEA46E00D4AD34B4393294BA /* War Cabinet Capture */,
+				1AB6B44175C931EDE8EB245D /* War Cabinet Import */,
 			);
 		};
 /* End PBXProject section */
@@ -236,6 +365,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		0A0000000000000000000039 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0B868C61B0C8FAA0E6BD5040 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0E268BB7BE93EEEB9499194D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -266,6 +409,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		15EF0649CACA6EC6A5924BA5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B46EE1320E4FE66F0AD0EAAF /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E7B75D1285E85962C3A7801E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				09AC16830F5A4BCF1EC41D4B /* SampleHandler.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -279,9 +438,51 @@
 			target = 0A0000000000000000000006 /* War Cabinet Mobile */;
 			targetProxy = 0A0000000000000000000031 /* PBXContainerItemProxy */;
 		};
+		5D8BD56D4AC36C1B8450A235 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = "War Cabinet Import";
+			target = 1AB6B44175C931EDE8EB245D /* War Cabinet Import */;
+			targetProxy = 3A0413FFDD507E8251DA78EA /* PBXContainerItemProxy */;
+		};
+		7A3CC64CCCC4200F9EBFE099 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = "War Cabinet Capture";
+			target = EEA46E00D4AD34B4393294BA /* War Cabinet Capture */;
+			targetProxy = AC2499916C30CC4480D14D39 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		02812B4273B703980697F28E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Capture/War Cabinet Capture.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
+				EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "War Cabinet Capture/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.organizationName.War-Cabinet-Mobile.warcabinetcapture";
+				PRODUCT_BUNDLE_PACKAGE_TYPE = "XPC!";
+				PRODUCT_MODULE_NAME = War_Cabinet_Capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		0A000000000000000000000B /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -406,6 +607,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Mobile/War Cabinet Mobile.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
@@ -439,6 +641,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Mobile/War Cabinet Mobile.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
@@ -537,6 +740,96 @@
 			};
 			name = Release;
 		};
+		9A7972CD1CC5699D6BA8D8EE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Import/War Cabinet Import.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
+				EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "War Cabinet Import/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.organizationName.War-Cabinet-Mobile.warcabinetimport";
+				PRODUCT_BUNDLE_PACKAGE_TYPE = "XPC!";
+				PRODUCT_MODULE_NAME = War_Cabinet_Import;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D21047A6F6ADAAE329BD35A5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Capture/War Cabinet Capture.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
+				EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "War Cabinet Capture/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.organizationName.War-Cabinet-Mobile.warcabinetcapture";
+				PRODUCT_BUNDLE_PACKAGE_TYPE = "XPC!";
+				PRODUCT_MODULE_NAME = War_Cabinet_Capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		D76E7B6B85ECF8F9B5305166 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = "War Cabinet Import/War Cabinet Import.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_LANGUAGE = en;
+				EXECUTABLE_NAME = "$(PRODUCT_NAME)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "War Cabinet Import/Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.organizationName.War-Cabinet-Mobile.warcabinetimport";
+				PRODUCT_BUNDLE_PACKAGE_TYPE = "XPC!";
+				PRODUCT_MODULE_NAME = War_Cabinet_Import;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -572,6 +865,24 @@
 			buildConfigurations = (
 				0A000000000000000000003F /* Debug */,
 				0A0000000000000000000040 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A8599CF38506BC7E9C42C044 /* Build configuration list for PBXNativeTarget "War Cabinet Import" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9A7972CD1CC5699D6BA8D8EE /* Debug */,
+				D76E7B6B85ECF8F9B5305166 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E1DC53842F7FFE2AECB6D9FC /* Build configuration list for PBXNativeTarget "War Cabinet Capture" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				02812B4273B703980697F28E /* Debug */,
+				D21047A6F6ADAAE329BD35A5 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

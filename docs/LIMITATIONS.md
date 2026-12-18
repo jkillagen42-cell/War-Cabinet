@@ -50,13 +50,17 @@
   as "observed".
 - **The doctrine table is transcribed, not machine-checked.** The wiki publishes
   it as an image; the values come from the earlier build and were not re-verified.
-- **Extraction covers the resource bar, province panel and army panel only.**
-  Research, diplomacy, espionage reports, market and production queues are
-  classified but not fully extracted, and the app says so where it would
-  otherwise look blank.
-- **Live capture is not built.** The ReplayKit Broadcast Upload Extension
-  exists as a design and a seam, but no extension target was added. Screenshot
-  import is the route in this build on both platforms.
+- **Extraction is only as good as the recognised text.** The extractors cover
+  the resource bar, province, army, production queue, research tree, diplomacy
+  list, market and espionage panels; a figure is recorded only when it was
+  legible, an unreadable figure is reported, and an unnamed panel is recorded
+  as unextracted.
+- **Live capture is built but has not been run on an iPhone.** The ReplayKit
+  Broadcast Upload Extension compiles, downsamples each frame, runs Vision OCR
+  inside the extension and writes compact records to the shared App Group, with
+  a Darwin notification to the host; the Collection screen shows the recording
+  banner, a stop button and the timeout. It has not been exercised against a
+  real broadcast.
 - **The test suites have not been executed in their real runners.** Neither a
   simulator (XCTest) nor a Windows runner (xUnit) was available; both test
   targets compile, and the logic was executed with the command-line harnesses.

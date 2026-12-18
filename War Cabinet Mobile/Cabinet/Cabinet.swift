@@ -94,6 +94,27 @@ enum Cabinet {
             case .unreadable: unreadable += 1
             }
         }
+        for entry in campaign.research {
+            switch entry.provenance {
+            case .observed, .derived: observed += 1
+            case .estimated: estimated += 1
+            case .unreadable: unreadable += 1
+            }
+        }
+        for entry in campaign.diplomacy {
+            switch entry.provenance {
+            case .observed, .derived: observed += 1
+            case .estimated: estimated += 1
+            case .unreadable: unreadable += 1
+            }
+        }
+        for offer in campaign.market {
+            switch offer.provenance {
+            case .observed, .derived: observed += 1
+            case .estimated: estimated += 1
+            case .unreadable: unreadable += 1
+            }
+        }
         switch campaign.economy.provenance {
         case .observed, .derived: observed += 1
         case .estimated: estimated += 1
@@ -257,10 +278,10 @@ enum Cabinet {
             drafted.append(order)
         }
 
-        // Critical findings first, then the most confident.
-        return drafted.sorted {
-            if $0.status != $1.status { return $0.status == .pending }
-            return $0.confidence > $1.confidence
-        }
+        // Critical findings first, then the most confident. The record of what
+        // the Supreme Commander has done with earlier orders reweights and
+        // reorders the proposals; nothing else about them changes.
+        let history = DecisionHistory(orders: existing)
+        return DecisionRanking.rank(drafted, against: history)
     }
 }

@@ -13,6 +13,13 @@ struct CombatCalculatorView: View {
     @State private var iterationsUsed = 0
     @State private var editingSide: Side?
 
+    /// Candidate attacker compositions held for comparison.
+    @State private var candidates: [ArmyCandidate] = []
+    /// The ranked comparison, when one has been run.
+    @State private var comparison: [ComparisonRow] = []
+    @State private var isComparing = false
+    @State private var comparisonIterations = 0
+
     enum Side: String, Identifiable {
         case attacker, defender
         var id: String { rawValue }
@@ -35,6 +42,8 @@ struct CombatCalculatorView: View {
                 status: result.map { $0.winProbability >= 0.5 ? .sound : .caution }
             )
 
+            candidatesPanel
+
             armyPanel(
                 title: "Defender",
                 army: $defender,
@@ -46,6 +55,12 @@ struct CombatCalculatorView: View {
             runButton
             if let result {
                 resultPanel(result)
+            }
+            if candidates.count >= 2 {
+                compareButton
+            }
+            if !comparison.isEmpty {
+                comparisonPanel
             }
             disclaimer
         }
@@ -97,11 +112,202 @@ struct CombatCalculatorView: View {
                 }
             }
 
-            Button("Edit") {
-                editingSide = side
+            HStack(spacing: 8) {
+                Button("Edit") {
+                    editingSide = side
+                }
+                .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.brass))
+
+                if side == .attacker {
+                    Button("Add as Candidate") {
+                        addCandidate()
+                    }
+                    .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.brass))
+                    .disabled(
+                        army.wrappedValue.isEmpty
+                        || candidates.contains { $0.army.isSameComposition(as: army.wrappedValue) }
+                    )
+                }
             }
-            .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.brass))
         }
+    }
+
+    // MARK: Candidates
+
+    /// Holds the attacker as it stands as the next candidate, named in the
+    /// order it was added. The same composition is not held twice.
+    private func addCandidate() {
+        guard !attacker.isEmpty else { return }
+        guard !candidates.contains(where: { $0.army.isSameComposition(as: attacker) }) else { return }
+        candidates.append(ArmyCandidate(name: "Candidate \(candidates.count + 1)", army: attacker))
+        comparison = []
+    }
+
+    private func removeCandidate(_ id: UUID) {
+        candidates.removeAll { $0.id == id }
+        // The held ranks may no longer describe the candidates, so they are
+        // cleared rather than left beside a changed list.
+        comparison = []
+    }
+
+    private var candidatesPanel: some View {
+        Group {
+            if !candidates.isEmpty {
+                Panel(title: "Candidates", overline: "\(candidates.count) held for comparison") {
+                    ForEach(candidates) { candidate in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(candidate.name)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(CommandTheme.ink)
+                                Text(candidate.army.compositionText)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(CommandTheme.inkTertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            Button {
+                                removeCandidate(candidate.id)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(CommandTheme.signalRed.opacity(0.8))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(candidate.name)")
+                        }
+                        .padding(.vertical, 3)
+                    }
+
+                    Button("Clear Candidates") {
+                        candidates = []
+                        comparison = []
+                    }
+                    .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.signalRed))
+                }
+            }
+        }
+    }
+
+    // MARK: Comparison
+
+    private var compareButton: some View {
+        Button {
+            compare()
+        } label: {
+            HStack(spacing: 8) {
+                if isComparing {
+                    ProgressView().tint(CommandTheme.background).scaleEffect(0.8)
+                } else {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 12))
+                }
+                Text(isComparing ? "Comparing…" : "Compare Candidates")
+            }
+        }
+        .buttonStyle(CommandButtonStyle(tint: CommandTheme.brass))
+        .disabled(isComparing || candidates.count < 2 || defender.isEmpty)
+    }
+
+    /// Runs the comparison against the same defender, with the same iteration
+    /// budget and the same seed for every candidate.
+    private func compare() {
+        guard candidates.count >= 2, !defender.isEmpty else { return }
+        isComparing = true
+
+        let budget = CombatSimulator.iterationBudget(
+            requested: state.settings.simulationIterations,
+            respectThermalState: state.settings.respectThermalState
+        )
+        let held = candidates
+        let defenderCopy = defender
+        let stanceCopy = stance
+
+        Task.detached(priority: .userInitiated) {
+            let ranked = CombatSimulator.compareCompositions(
+                candidates: held.map(\.army),
+                defender: defenderCopy,
+                stance: stanceCopy,
+                iterations: budget,
+                seed: CombatSimulator.comparisonSeed
+            )
+            let rows = ranked.enumerated().map { index, entry in
+                ComparisonRow(
+                    rank: index + 1,
+                    candidate: held.first { $0.army.isSameComposition(as: entry.army) }
+                        ?? ArmyCandidate(name: "Candidate \(index + 1)", army: entry.army),
+                    result: entry.result
+                )
+            }
+            await MainActor.run {
+                comparison = rows
+                comparisonIterations = budget
+                isComparing = false
+            }
+        }
+    }
+
+    private var comparisonPanel: some View {
+        Panel(title: "Comparison", overline: "Ranked by win probability") {
+            ForEach(comparison) { row in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("#\(row.rank)")
+                            .font(.commandMono(12, weight: .bold))
+                            .foregroundStyle(CommandTheme.brassDim)
+                        Text(row.candidate.name)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(CommandTheme.ink)
+                        Spacer(minLength: 8)
+                        Text("\(Int((row.result.winProbability * 100).rounded()))%")
+                            .font(.commandMono(16, weight: .medium))
+                            .foregroundStyle(statusColor(row.result.winProbability))
+                    }
+
+                    ReadinessBar(
+                        status: status(row.result.winProbability),
+                        value: row.result.winProbability
+                    )
+
+                    Text("Loss band \(String(format: "%.0f–%.0f", row.result.attackerLossLow, row.result.attackerLossHigh)) units · surviving \(String(format: "%.1f", row.result.expectedAttackerSurvivors)) units")
+                        .font(.commandMono(10))
+                        .foregroundStyle(CommandTheme.inkSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(row.candidate.army.compositionText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(CommandTheme.inkTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+
+                if row.id != comparison.last?.id {
+                    Divider().overlay(CommandTheme.hairline)
+                }
+            }
+
+            Divider().overlay(CommandTheme.hairline)
+
+            Text("\(comparisonIterations) simulations per candidate, each at seed \(CombatSimulator.comparisonSeed). Run the comparison again to reproduce every figure exactly.")
+                .font(.system(size: 11))
+                .foregroundStyle(CommandTheme.inkTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if comparisonIterations < state.settings.simulationIterations {
+                Text("The device is warm, so each candidate ran \(comparisonIterations) times instead of \(state.settings.simulationIterations). The odds are coarser than usual.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(CommandTheme.signalAmber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func status(_ winProbability: Double) -> OperationalStatus {
+        winProbability >= 0.7 ? .sound : (winProbability >= 0.45 ? .caution : .critical)
+    }
+
+    private func statusColor(_ winProbability: Double) -> Color {
+        status(winProbability).color
     }
 
     // MARK: Stance
@@ -240,6 +446,47 @@ struct CombatCalculatorView: View {
             .font(.system(size: 11))
             .foregroundStyle(CommandTheme.inkTertiary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// A candidate attacker composition held by the calculator.
+private struct ArmyCandidate: Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var army: Army
+}
+
+/// One ranked row of a comparison.
+private struct ComparisonRow: Identifiable {
+    var id = UUID()
+    var rank: Int
+    var candidate: ArmyCandidate
+    var result: SimulationResult
+}
+
+private extension Army {
+    /// Compact text of this composition, for telling two candidates apart.
+    var compositionText: String {
+        let units = self.units
+            .map { "\($0.unit) L\($0.level) ×\($0.count)" }
+            .sorted()
+            .joined(separator: ", ")
+        return units.isEmpty
+            ? "\(doctrine.rawValue) · \(terrain.displayName) · no units"
+            : "\(doctrine.rawValue) · \(terrain.displayName) · \(units)"
+    }
+
+    /// Whether two armies field the same units, at the same strength, on the
+    /// same ground under the same doctrine.
+    func isSameComposition(as other: Army) -> Bool {
+        func signature(_ army: Army) -> String {
+            let units = army.units
+                .map { "\($0.unit)|\($0.level)|\($0.count)|\(String(format: "%.2f", $0.healthFraction))" }
+                .sorted()
+                .joined(separator: ",")
+            return "\(army.doctrine.rawValue)|\(army.terrain.rawValue)|\(units)"
+        }
+        return signature(self) == signature(other)
     }
 }
 

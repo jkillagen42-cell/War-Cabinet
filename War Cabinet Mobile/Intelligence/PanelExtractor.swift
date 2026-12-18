@@ -11,6 +11,12 @@ struct ExtractionResult {
     var economy: EconomySnapshot?
     var production: [ProductionItem] = []
     var intel: [IntelReport] = []
+    /// Research entries read from the research tree panel.
+    var research: [ResearchEntry] = []
+    /// Nations' relations read from the diplomacy list.
+    var diplomacy: [DiplomacyEntry] = []
+    /// Offers read from the stock market panel.
+    var market: [MarketOffer] = []
     /// Numbers the extractor saw but could not attach to a field. Surfaced so
     /// the player can see what was ignored rather than having it vanish.
     var unreadableFields: [String] = []
@@ -18,11 +24,13 @@ struct ExtractionResult {
     var isEmpty: Bool {
         provinces.isEmpty && armies.isEmpty && economy == nil
             && production.isEmpty && intel.isEmpty
+            && research.isEmpty && diplomacy.isEmpty && market.isEmpty
     }
 
     var recordCount: Int {
         let economyCount = economy == nil ? 0 : 1
         return provinces.count + armies.count + economyCount + production.count + intel.count
+            + research.count + diplomacy.count + market.count
     }
 }
 
@@ -52,9 +60,14 @@ enum PanelExtractor {
             return extractEspionage(text, referenceDate: referenceDate)
         case .mainMap:
             return extractMapArmies(text, doctrine: doctrine, referenceDate: referenceDate)
-        case .researchTree, .diplomacy, .market, .unknown:
-            // These panels are classified so the player can be told what they
-            // are looking at, but their contents are not yet mapped to fields.
+        case .researchTree:
+            return extractResearchTree(text, referenceDate: referenceDate)
+        case .diplomacy:
+            return extractDiplomacy(text, referenceDate: referenceDate)
+        case .market:
+            return extractMarket(text, referenceDate: referenceDate)
+        case .unknown:
+            // The panel could not be named, so there is nothing to read it as.
             // Recording a partial guess would be worse than recording nothing.
             var result = ExtractionResult(panel: panel)
             result.unreadableFields = ["\(panel.rawValue) panels are recognised but not yet extracted."]
@@ -406,6 +419,373 @@ enum PanelExtractor {
             ]
         }
         return result
+    }
+
+    // MARK: Research tree
+
+    /// Reads the research tree panel.
+    ///
+    /// Each entry starts at a line naming a unit in the catalogue; the lines
+    /// after it, up to the next unit name, belong to that entry. An entry
+    /// records the unit, level, day of availability and cost — and is only
+    /// recorded when all four were legible. If any figure is missing, nothing
+    /// is recorded for that entry and the missing figure is reported.
+    private static func extractResearchTree(_ text: [RecognisedText], referenceDate: Date) -> ExtractionResult {
+        var result = ExtractionResult(panel: .researchTree)
+
+        let tokens = text.sorted { $0.boundingBox.midY > $1.boundingBox.midY }.map(\.text)
+        let knownNames = UnitCatalogue.shared.unitNames.sorted { $0.count > $1.count }
+
+        // Entry boundaries are the unit names, longest match first.
+        var entries: [(unit: String, lines: [String])] = []
+        for token in tokens {
+            let lower = token.lowercased()
+            if let unit = knownNames.first(where: { lower.contains($0.lowercased()) }) {
+                entries.append((unit, [token]))
+            } else if !entries.isEmpty {
+                entries[entries.count - 1].lines.append(token)
+            }
+        }
+
+        guard !entries.isEmpty else {
+            result.unreadableFields = ["The research tree was recognised but no research entries could be read."]
+            return result
+        }
+
+        for entry in entries {
+            var level: Int?
+            var day: Int?
+            var cost: [ResourceType: Double]?
+
+            let lines = entry.lines
+            for (index, line) in lines.enumerated() {
+                let lower = line.lowercased()
+
+                if level == nil, lower.contains("level") || lower.hasPrefix("l") {
+                    level = extractIntegers(from: line).first
+                    if level == nil, index + 1 < lines.count {
+                        level = extractIntegers(from: lines[index + 1]).first
+                    }
+                }
+
+                if day == nil, lower.contains("availability") || lower.contains("available") {
+                    day = extractIntegers(from: line).first
+                    if day == nil, index + 1 < lines.count {
+                        day = extractIntegers(from: lines[index + 1]).first
+                    }
+                }
+
+                if cost == nil {
+                    cost = resourceCosts(in: line)
+                }
+            }
+
+            var missing: [String] = []
+            if level == nil { missing.append("level") }
+            if day == nil { missing.append("day of availability") }
+            if cost == nil { missing.append("cost") }
+            guard let level, let day, let cost, missing.isEmpty else {
+                result.unreadableFields.append(
+                    "\(entry.unit): \(missing.joined(separator: ", ")) could not be read, so nothing was recorded."
+                )
+                continue
+            }
+
+            result.research.append(ResearchEntry(
+                unit: entry.unit,
+                level: level,
+                dayOfAvailability: day,
+                cost: cost,
+                provenance: .observed,
+                observedAt: referenceDate
+            ))
+        }
+
+        if result.research.isEmpty && result.unreadableFields.isEmpty {
+            result.unreadableFields = ["The research tree was recognised but no research entries could be read."]
+        }
+        return result
+    }
+
+    // MARK: Diplomacy list
+
+    /// The relation phrases the diplomacy list uses, longest first so
+    /// "shared intelligence" is not read as something shorter.
+    private static let relationPhrases: [(phrase: String, relation: DiplomaticRelation)] = [
+        ("shared intelligence", .sharedIntelligence),
+        ("shared map", .sharedMap),
+        ("right of way", .rightOfWay),
+        ("coalition", .coalition),
+        ("alliance", .alliance),
+        ("war", .war),
+        ("peace", .peace),
+    ]
+
+    /// Lines that are headings or labels on the diplomacy list, never a nation.
+    private static let diplomacyLabels: Set<String> = [
+        "diplomacy", "relations", "relation", "nation", "nations", "status",
+        "player", "you", "list", "country", "countries", "coalition",
+    ]
+
+    /// Reads the diplomacy list: each nation and its relation to the player.
+    ///
+    /// A relation phrase is attached to the nearest preceding line that names
+    /// a nation. A relation with no nation before it is reported as unreadable,
+    /// and is never recorded against a guessed name.
+    private static func extractDiplomacy(_ text: [RecognisedText], referenceDate: Date) -> ExtractionResult {
+        var result = ExtractionResult(panel: .diplomacy)
+
+        let tokens = text.sorted { $0.boundingBox.midY > $1.boundingBox.midY }.map(\.text)
+
+        var relations: [DiplomacyEntry] = []
+        for (index, token) in tokens.enumerated() {
+            let lower = token.lowercased()
+            guard let match = relationPhrases.first(where: { lower.contains($0.phrase) }) else { continue }
+
+            // The nation is the nearest preceding line that is not itself a
+            // relation phrase, a heading, or a bare number.
+            var nation: String?
+            for back in stride(from: index - 1, through: 0, by: -1) {
+                let candidate = tokens[back].trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidateLower = candidate.lowercased()
+                guard candidateLower.count >= 2 else { continue }
+                guard !relationPhrases.contains(where: { candidateLower.contains($0.phrase) }) else { continue }
+                guard !diplomacyLabels.contains(candidateLower) else { continue }
+                guard !candidateLower.allSatisfy({ $0.isNumber || $0 == "%" || $0 == "." || $0 == " " }) else { continue }
+                nation = candidate
+                break
+            }
+
+            guard let nation else {
+                result.unreadableFields.append(
+                    "A relation (\(match.relation.rawValue)) was read with no nation before it, so nothing was recorded."
+                )
+                continue
+            }
+
+            // The latest reading of a nation replaces an earlier one.
+            relations.removeAll { $0.nation.lowercased() == nation.lowercased() }
+            relations.append(DiplomacyEntry(
+                nation: nation,
+                relation: match.relation,
+                provenance: .observed,
+                observedAt: referenceDate
+            ))
+        }
+
+        guard !relations.isEmpty else {
+            if result.unreadableFields.isEmpty {
+                result.unreadableFields = ["The diplomacy list was recognised but no relations could be read."]
+            }
+            return result
+        }
+
+        result.diplomacy = relations
+        return result
+    }
+
+    // MARK: Market
+
+    /// Reads the stock market panel: each offer's resource, quantity, price
+    /// and direction.
+    ///
+    /// An offer starts at a line naming the resource being traded; the lines
+    /// after it, up to the next resource name, belong to that offer. Money is
+    /// the market's currency, so a line naming money is the offer's price line
+    /// rather than an offer of its own. An offer is only recorded when the
+    /// direction, the quantity and the price were all legible; otherwise
+    /// nothing is recorded for that offer and the missing figure is reported
+    /// rather than guessed. Where a figure carries no label, the offer's
+    /// numbers are read in reading order — quantity first, then price — as
+    /// the market row's columns run.
+    private static func extractMarket(_ text: [RecognisedText], referenceDate: Date) -> ExtractionResult {
+        var result = ExtractionResult(panel: .market)
+
+        let tokens = text.sorted { $0.boundingBox.midY > $1.boundingBox.midY }.map(\.text)
+
+        // Offer boundaries are the lines that name the resource being traded.
+        var entries: [(resource: ResourceType, lines: [String])] = []
+        for token in tokens {
+            let lower = token.lowercased()
+            if let resource = resourceType(from: lower), resource != .money {
+                entries.append((resource, [token]))
+            } else if !entries.isEmpty {
+                entries[entries.count - 1].lines.append(token)
+            }
+        }
+
+        guard !entries.isEmpty else {
+            result.unreadableFields = ["The market panel was recognised but no offers could be read."]
+            return result
+        }
+
+        for entry in entries {
+            var direction: MarketDirection?
+            var quantity: Double?
+            var price: Double?
+            var bare: [Double] = []
+
+            for line in entry.lines {
+                let parsed = marketFigures(in: line)
+                if direction == nil { direction = parsed.direction }
+                if quantity == nil { quantity = parsed.quantity }
+                if price == nil { price = parsed.price }
+                bare.append(contentsOf: parsed.remaining)
+            }
+
+            var remaining = bare
+            if quantity == nil, !remaining.isEmpty { quantity = remaining.removeFirst() }
+            if price == nil, !remaining.isEmpty { price = remaining.removeFirst() }
+
+            var missing: [String] = []
+            if direction == nil { missing.append("direction") }
+            if quantity == nil { missing.append("quantity") }
+            if price == nil { missing.append("price") }
+            guard let direction, let quantity, let price, missing.isEmpty else {
+                result.unreadableFields.append(
+                    "\(entry.resource.displayName): \(missing.joined(separator: ", ")) could not be read, so nothing was recorded."
+                )
+                continue
+            }
+
+            result.market.append(MarketOffer(
+                resource: entry.resource,
+                quantity: quantity,
+                price: price,
+                direction: direction,
+                provenance: .observed,
+                observedAt: referenceDate
+            ))
+        }
+
+        if result.market.isEmpty && result.unreadableFields.isEmpty {
+            result.unreadableFields = ["The market panel was recognised but no offers could be read."]
+        }
+        return result
+    }
+
+    /// The figures read from one line of a market offer.
+    private struct MarketLineFigures {
+        var direction: MarketDirection?
+        var quantity: Double?
+        var price: Double?
+        /// Numbers on the line that no label claimed.
+        var remaining: [Double] = []
+    }
+
+    /// Reads a line of a market offer: its direction and any labelled
+    /// figure, leaving the unlabelled numbers to be read in order.
+    private static func marketFigures(in line: String) -> MarketLineFigures {
+        var figures = MarketLineFigures()
+        let lower = line.lowercased()
+        figures.direction = marketDirection(in: lower)
+
+        var remaining = numbers(in: line)
+
+        func claim(_ value: Double?) -> Double? {
+            guard let value else { return nil }
+            if let index = remaining.firstIndex(of: value) { remaining.remove(at: index) }
+            return value
+        }
+
+        if let value = number(near: "quantity", in: lower) ?? number(near: "amount", in: lower) {
+            figures.quantity = claim(value)
+        }
+        if let value = number(near: "price", in: lower)
+            ?? number(near: "each", in: lower)
+            ?? number(near: "per unit", in: lower) {
+            figures.price = claim(value)
+        }
+        if figures.price == nil {
+            // "1,200 Money" is how the market states the currency side of
+            // an offer: the figure nearest the word is the price.
+            figures.price = claim(number(before: "money", in: lower) ?? number(after: "money", in: lower))
+        }
+
+        figures.remaining = remaining
+        return figures
+    }
+
+    /// Reads the direction of a trade from a line, as "Buy" or "Sell".
+    /// A line naming both is a heading, not a direction.
+    private static func marketDirection(in lower: String) -> MarketDirection? {
+        let buys = lower.contains("buy")
+        let sells = lower.contains("sell")
+        if buys && !sells { return .buy }
+        if sells && !buys { return .sell }
+        return nil
+    }
+
+    /// The number closest to a label word, preferring the text after it.
+    private static func number(near label: String, in lower: String) -> Double? {
+        number(after: label, in: lower) ?? number(before: label, in: lower)
+    }
+
+    /// The first number after the label word.
+    private static func number(after label: String, in lower: String) -> Double? {
+        guard let range = lower.range(of: label) else { return nil }
+        return numbers(in: String(lower[range.upperBound...])).first
+    }
+
+    /// The last number before the label word.
+    private static func number(before label: String, in lower: String) -> Double? {
+        guard let range = lower.range(of: label) else { return nil }
+        return numbers(in: String(lower[..<range.lowerBound])).last
+    }
+
+    /// Pulls every number out of a string, in order. Commas are thousands
+    /// separators and a trailing "k" or "m" scales the figure, as the market
+    /// shows compact prices.
+    static func numbers(in text: String) -> [Double] {
+        var results: [Double] = []
+        var current = ""
+
+        func flush() {
+            defer { current = "" }
+            guard !current.isEmpty else { return }
+            var body = current
+            var multiplier = 1.0
+            if let last = body.last, "km".contains(last) {
+                multiplier = last == "k" ? 1_000 : 1_000_000
+                body.removeLast()
+            }
+            let cleaned = body.replacingOccurrences(of: ",", with: "")
+            guard let value = Double(cleaned) else { return }
+            results.append(value * multiplier)
+        }
+
+        for character in text {
+            if character.isNumber || character == "." || character == "," {
+                current.append(character)
+            } else if !current.isEmpty && "kKmM".contains(character) {
+                // A scale suffix belongs to the figure it follows.
+                current.append(character.lowercased())
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return results
+    }
+
+    /// Parses a resource cost token, as `f1200,o800` or `mp950`. Returns nil
+    /// when the token is not in that form, so a name or a bare number is
+    /// never mistaken for a cost.
+    static func resourceCosts(in text: String) -> [ResourceType: Double]? {
+        let keys: [(String, ResourceType)] = [
+            ("mp", .manpower), ("gd", .goods), ("f", .food), ("m", .metal),
+            ("o", .oil), ("r", .rareMaterials), ("c", .money),
+        ]
+
+        var costs: [ResourceType: Double] = [:]
+        for part in text.split(separator: ",") {
+            let token = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let match = keys.first(where: { token.hasPrefix($0.0) }) else { continue }
+            let number = String(token.dropFirst(match.0.count))
+            guard let value = Double(number) else { continue }
+            costs[match.1] = value
+        }
+        return costs.isEmpty ? nil : costs
     }
 
     // MARK: Parsing helpers

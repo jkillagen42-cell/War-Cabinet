@@ -335,6 +335,431 @@ Check(StrategyRules.Worst([OperationalStatus.Sound, OperationalStatus.Caution]) 
 Check(StrategyRules.TerrainLabel(0.5) == "+50%", "terrain label");
 Check(StrategyRules.HoursRemaining(1200, 100) == 12, "hours remaining");
 
+// MARK: Market panel
+
+Section("Market panel");
+
+List<RecognisedText> Tokens(params string[] strings)
+{
+    var list = new List<RecognisedText>();
+    for (var index = 0; index < strings.Length; index++)
+        list.Add(new RecognisedText(strings[index], 1.0 - index * 0.05, 0.9));
+    return list;
+}
+
+{
+    var result = PanelExtractor.Extract(Tokens("Food", "10,000", "1,200", "Buy"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 1, "market offer recorded");
+    var offer = result.Market.FirstOrDefault();
+    Check(offer?.Resource == ResourceType.Food, "market offer resource");
+    Check(offer?.Quantity == 10_000, "market offer quantity");
+    Check(offer?.Price == 1_200, "market offer price");
+    Check(offer?.Direction == MarketDirection.Buy, "market offer direction");
+    Check(offer?.Provenance == Provenance.Observed, "market offer provenance");
+    Check(result.RecordCount == 1, "market record count");
+}
+
+{
+    var result = PanelExtractor.Extract(
+        Tokens("Food", "10,000", "1,200", "Buy", "Metal", "5,000", "900", "Sell"),
+        PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 2, "market offers separate at the next resource name");
+    Check(result.Market.Any(offer => offer.Resource == ResourceType.Metal
+        && offer.Direction == MarketDirection.Sell && offer.Quantity == 5_000 && offer.Price == 900),
+        "market metal sell offer");
+}
+
+{
+    var result = PanelExtractor.Extract(Tokens("Food", "10,000", "Buy"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 0, "market offer without a price is not recorded");
+    Check(result.UnreadableFields.Any(field => field.Contains("Food") && field.Contains("price")),
+        "market offer without a price says why");
+}
+
+{
+    var result = PanelExtractor.Extract(Tokens("Food", "10,000", "1,200"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 0, "market offer without a direction is not recorded");
+    Check(result.UnreadableFields.Any(field => field.Contains("Food") && field.Contains("direction")),
+        "market offer without a direction says why");
+}
+
+{
+    var result = PanelExtractor.Extract(
+        Tokens("Food", "Quantity 10,000", "Price 1,200", "Sell"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 1, "labelled market offer recorded");
+    Check(result.Market.FirstOrDefault()?.Quantity == 10_000 && result.Market.FirstOrDefault()?.Price == 1_200,
+        "labelled market offer figures");
+}
+
+{
+    var result = PanelExtractor.Extract(
+        Tokens("Sell 10,000 Food for 1,200 Money"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 1, "inline market row recorded");
+    Check(result.Market.FirstOrDefault() is { Quantity: 10_000, Price: 1_200, Direction: MarketDirection.Sell },
+        "inline market row figures");
+}
+
+{
+    var result = PanelExtractor.Extract(
+        Tokens("Market", "Offer", "Sell", "Buy", "Price"), PanelKind.Market, Doctrine.Allies);
+    Check(result.Market.Count == 0 && result.IsEmpty, "market with no offers records nothing");
+    Check(result.UnreadableFields.Count > 0, "market with no offers says why");
+}
+
+{
+    var campaign = Campaign.Create("Market");
+    campaign.Nation.DayOfGame = 10;
+    campaign.Economy = new EconomySnapshot
+    {
+        Stock = new Dictionary<ResourceType, double>
+        {
+            [ResourceType.Food] = 400, [ResourceType.Metal] = 9_000, [ResourceType.Goods] = 9_000,
+            [ResourceType.Oil] = 9_000, [ResourceType.RareMaterials] = 9_000,
+        },
+        HourlyIncome = new Dictionary<ResourceType, double>
+        {
+            [ResourceType.Food] = 100, [ResourceType.Metal] = 100, [ResourceType.Goods] = 100,
+            [ResourceType.Oil] = 100, [ResourceType.RareMaterials] = 100,
+        },
+        Provenance = Provenance.Observed,
+        ObservedAt = DateTimeOffset.UtcNow,
+    };
+    campaign.Market =
+    [
+        new MarketOffer
+        {
+            Resource = ResourceType.Food, Quantity = 10_000, Price = 1_200, Direction = MarketDirection.Buy,
+        },
+        new MarketOffer
+        {
+            Resource = ResourceType.Metal, Quantity = 5_000, Price = 900, Direction = MarketDirection.Sell,
+        },
+    ];
+
+    var production = Advisors.Production(campaign);
+    Check(production.Any(finding => finding.Title.Contains("Buy Food on the market")
+        && finding.Severity == OperationalStatus.Caution && finding.Proposal?.DedupeKey == "market.buy.food"),
+        "production advisor advises buying from a real offer");
+    Check(production.Any(finding => finding.Title.Contains("Buy Food on the market")
+        && finding.Detail.Contains("10.0k") && finding.Detail.Contains("1.2k")),
+        "production advisor names the offer's figures");
+    var logistics = Advisors.Logistics(campaign);
+    Check(logistics.Any(finding => finding.Title.Contains("Sell surplus Metal on the market")
+        && finding.Severity == OperationalStatus.Sound && finding.Proposal?.DedupeKey == "market.sell.metal"),
+        "logistics advisor advises selling from a real offer");
+    Check(Cabinet.Convene(campaign).Quality.Observed >= 2, "cabinet counts market provenance");
+
+    var noMarket = Campaign.Create("Market");
+    noMarket.Nation.DayOfGame = 10;
+    noMarket.Economy = campaign.Economy;
+    Check(!Advisors.Production(noMarket).Any(finding => finding.Title.Contains("market")),
+        "no market offers means no production market advice");
+    Check(!Advisors.Logistics(noMarket).Any(finding => finding.Title.Contains("market")),
+        "no market offers means no logistics market advice");
+}
+
+// MARK: Ranking from decisions
+
+Section("Ranking from decisions");
+
+Order DecidedOrder(string key, Department department, OrderStatus status) => new()
+{
+    Title = $"T-{key}", Department = department, Objective = $"Objective {key}",
+    DedupeKey = key, Status = status,
+};
+
+Briefing ProposalBriefing(params (string Key, Department Department, double Confidence)[] proposals) => new()
+{
+    CampaignId = Guid.NewGuid(),
+    GeneratedAt = DateTimeOffset.UtcNow,
+    Findings = proposals.Select(proposal => new Finding
+    {
+        Department = proposal.Department,
+        Title = $"T-{proposal.Key}",
+        Detail = "Reasoning",
+        Severity = OperationalStatus.Caution,
+        Confidence = proposal.Confidence,
+        Proposal = new Finding.OrderProposal { Objective = $"Objective {proposal.Key}", DedupeKey = proposal.Key },
+    }).ToList(),
+    NationalStatus = OperationalStatus.Caution,
+};
+
+{
+    var history = new DecisionHistory(new[]
+    {
+        DecidedOrder("a", Department.Army, OrderStatus.Approved),
+        DecidedOrder("a", Department.Army, OrderStatus.Approved),
+        DecidedOrder("b", Department.Army, OrderStatus.Rejected),
+        DecidedOrder("c", Department.Air, OrderStatus.Failed),
+        DecidedOrder("d", Department.Naval, OrderStatus.Pending),
+        DecidedOrder("e", Department.Naval, OrderStatus.Completed),
+        DecidedOrder("f", Department.Naval, OrderStatus.Expired),
+    });
+    Check(history.TallyForAction("a").Approved == 2, "history counts approvals by action");
+    Check(history.TallyForAction("b").Rejected == 1, "history counts rejections by action");
+    Check(history.TallyForAction("d").Total == 0, "pending is not a decision");
+    Check(history.TallyForAction("e").Approved == 1, "completed counts as an approval");
+    Check(history.TallyForDepartment(Department.Army).Approved == 2
+          && history.TallyForDepartment(Department.Army).Rejected == 1, "history counts by department");
+}
+
+{
+    var drafted = Cabinet.DraftOrders(
+        ProposalBriefing(("rejected", Department.Army, 0.6), ("approved", Department.Army, 0.6)),
+        new[]
+        {
+            DecidedOrder("rejected", Department.Army, OrderStatus.Rejected),
+            DecidedOrder("rejected", Department.Army, OrderStatus.Rejected),
+            DecidedOrder("approved", Department.Army, OrderStatus.Completed),
+            DecidedOrder("approved", Department.Army, OrderStatus.Completed),
+        },
+        AppSettings.Default());
+    Check(drafted.Count == 2, "ranking drafts both proposals");
+    Check(drafted[0].DedupeKey == "approved", "an approved action ranks above a rejected one");
+    Check(drafted[0].Confidence > 0.6 && drafted[1].Confidence < 0.6, "ranking lifts or lowers confidence");
+}
+
+{
+    var drafted = Cabinet.DraftOrders(
+        ProposalBriefing(("a", Department.Army, 0.5), ("b", Department.Air, 0.5)),
+        new[]
+        {
+            DecidedOrder("x", Department.Army, OrderStatus.Approved),
+            DecidedOrder("y", Department.Air, OrderStatus.Failed),
+        },
+        AppSettings.Default());
+    var army = drafted.First(order => order.Department == Department.Army);
+    var air = drafted.First(order => order.Department == Department.Air);
+    Check(army.Confidence > 0.5 && air.Confidence < 0.5, "department record moves confidence");
+    Check(army.Confidence > air.Confidence, "accurate department outweighs the other");
+}
+
+Order CompletedOrder(string key, Department department, OrderOutcome? outcome)
+{
+    var order = DecidedOrder(key, department, OrderStatus.Completed);
+    order.Outcome = outcome;
+    return order;
+}
+
+{
+    var approvedWithOutcome = DecidedOrder("a", Department.Army, OrderStatus.Approved);
+    approvedWithOutcome.Outcome = OrderOutcome.Achieved;
+    var history = new DecisionHistory(new[]
+    {
+        CompletedOrder("c", Department.Army, OrderOutcome.Achieved),
+        CompletedOrder("d", Department.Army, OrderOutcome.NotAchieved),
+        CompletedOrder("e", Department.Air, OrderOutcome.Unknown),
+        CompletedOrder("f", Department.Air, null),
+        approvedWithOutcome,
+    });
+    Check(history.OutcomesFor(Department.Army).Achieved == 1
+          && history.OutcomesFor(Department.Army).Missed == 1,
+        "history counts recorded outcomes on completed orders only");
+    Check(history.OutcomesFor(Department.Air).Total == 0,
+        "unknown and unrecorded outcomes count neither way");
+    Check(history.OutcomesFor(Department.Naval).Total == 0,
+        "a department with no completed outcomes counts neither way");
+}
+
+{
+    var drafted = Cabinet.DraftOrders(
+        ProposalBriefing(("a", Department.Army, 0.5), ("b", Department.Air, 0.5), ("c", Department.Naval, 0.5)),
+        new[]
+        {
+            CompletedOrder("done", Department.Army, OrderOutcome.Achieved),
+            CompletedOrder("missed", Department.Air, OrderOutcome.NotAchieved),
+            CompletedOrder("plain", Department.Naval, null),
+        },
+        AppSettings.Default());
+    var army = drafted.First(order => order.Department == Department.Army);
+    var air = drafted.First(order => order.Department == Department.Air);
+    var naval = drafted.First(order => order.Department == Department.Naval);
+    Check(army.Confidence > naval.Confidence, "achieved advice outweighs unjudged advice");
+    Check(naval.Confidence > air.Confidence, "missed advice weighs below unjudged advice");
+}
+
+{
+    var order = DecidedOrder("k", Department.Army, OrderStatus.Completed);
+    order.Outcome = OrderOutcome.NotAchieved;
+    var json = System.Text.Json.JsonSerializer.Serialize(order, CampaignStore.Json);
+    var roundTrip = System.Text.Json.JsonSerializer.Deserialize<Order>(json, CampaignStore.Json);
+    Check(roundTrip?.Outcome == OrderOutcome.NotAchieved, "an outcome survives the store's JSON");
+
+    var plain = DecidedOrder("p", Department.Army, OrderStatus.Completed);
+    var plainJson = System.Text.Json.JsonSerializer.Serialize(plain, CampaignStore.Json);
+    var plainRoundTrip = System.Text.Json.JsonSerializer.Deserialize<Order>(plainJson, CampaignStore.Json);
+    Check(plainRoundTrip?.Outcome is null, "an order with no recorded outcome decodes without one");
+}
+
+{
+    var drafted = Cabinet.DraftOrders(
+        ProposalBriefing(("k", Department.Army, 0.5)),
+        new[] { DecidedOrder("x", Department.Army, OrderStatus.Approved) },
+        AppSettings.Default());
+    var order = drafted[0];
+    Check(order.DedupeKey == "k" && order.Objective == "Objective k" && order.Title == "T-k",
+        "ranking leaves the proposal's words alone");
+    Check(order.Reasoning == "Reasoning", "ranking leaves the reasoning alone");
+    Check(Math.Abs(order.Confidence - 0.6) < 1e-12, "ranking changes only the confidence");
+}
+
+{
+    var drafted = Cabinet.DraftOrders(
+        ProposalBriefing(("b", Department.Army, 0.5), ("a", Department.Army, 0.5)),
+        Array.Empty<Order>(),
+        AppSettings.Default());
+    Check(drafted.Select(order => order.DedupeKey).SequenceEqual(new[] { "b", "a" }),
+        "ties keep the cabinet's own order");
+}
+
+// MARK: Campaign digest
+
+Section("Campaign digest");
+
+Order DigestOrder(string key, Department department, OrderStatus status) => new()
+{
+    Title = $"T-{key}", Department = department, Objective = $"Objective {key}",
+    DedupeKey = key, Status = status,
+};
+
+{
+    var digest = CampaignDigest.Build(
+        Campaign.Create("Digest Round"),
+        new[]
+        {
+            DigestOrder("a1", Department.Army, OrderStatus.Approved),
+            DigestOrder("a2", Department.Army, OrderStatus.Approved),
+            DigestOrder("a3", Department.Army, OrderStatus.Rejected),
+            DigestOrder("b1", Department.Air, OrderStatus.Approved),
+            DigestOrder("b2", Department.Air, OrderStatus.Rejected),
+            DigestOrder("c1", Department.Naval, OrderStatus.Failed),
+            DigestOrder("p1", Department.Production, OrderStatus.Pending),
+            DigestOrder("e1", Department.Research, OrderStatus.Expired),
+        });
+    Check(digest.Approved == 3 && digest.Rejected == 2 && digest.Failed == 1,
+        "digest counts decisions taken");
+    Check(digest.Departments.Select(entry => entry.Department).SequenceEqual(new[]
+        { Department.Army, Department.Air, Department.Naval }), "digest ranks departments by accuracy");
+    Check(digest.Departments[0].Approved == 2 && digest.Departments[0].Total == 3,
+        "digest keeps the decisions behind the figure");
+    Check(Math.Abs(digest.Departments[0].Accuracy - 2.0 / 3.0) < 1e-9,
+        "digest accuracy is approved over decided");
+    Check(digest.Departments[0].Status == OperationalStatus.Caution
+          && digest.Departments[^1].Status == OperationalStatus.Critical,
+        "digest reads accuracy as a status");
+    Check(digest.OpenOrders.Select(order => order.DedupeKey).SequenceEqual(new[] { "a1", "a2", "b1", "p1" }),
+        "digest lists open orders only");
+    Check(digest.Briefing is null && digest.LastBriefing is null && digest.LastCollection is null,
+        "digest without a briefing or collection says so");
+}
+
+{
+    var campaign = Campaign.Create("Digest Round");
+    campaign.Provinces =
+    [
+        new ProvinceRecord { Name = "Hold", Morale = 85, IsOwned = true },
+        new ProvinceRecord { Name = "Watch", Morale = 55, IsOwned = true },
+        new ProvinceRecord { Name = "Crisis", Morale = 30, IsOwned = true },
+        new ProvinceRecord { Name = "Enemy", Morale = 10, IsOwned = false },
+    ];
+    var collectionAt = DateTimeOffset.UtcNow.AddHours(-1);
+    campaign.LastCollection = new CollectionRecord
+    {
+        StartedAt = collectionAt.AddMinutes(-1), EndedAt = collectionAt,
+        FramesRead = 3, FramesUnreadable = 0, RecordsCreated = 2, RecordsUpdated = 0,
+    };
+    var briefing = new Briefing
+    {
+        CampaignId = campaign.Id,
+        GeneratedAt = DateTimeOffset.UtcNow.AddMinutes(-10),
+        Priorities = ["Army: Hold the line"],
+        NationalStatus = OperationalStatus.Sound,
+        Quality = new Briefing.EvidenceQuality { Observed = 2 },
+    };
+    var digest = CampaignDigest.Build(campaign, Array.Empty<Order>(), briefing);
+    Check(digest.ProvincesNeedingAttention.Select(province => province.Name)
+        .SequenceEqual(new[] { "Crisis", "Watch" }),
+        "digest names owned provinces below the watch line, worst first");
+    Check(digest.Briefing?.GeneratedAt == briefing.GeneratedAt && digest.LastBriefing == briefing.GeneratedAt,
+        "digest carries the latest briefing and when it was made");
+    Check(digest.LastCollection == collectionAt, "digest carries when the last collection was made");
+}
+
+// MARK: Province dossier
+
+Section("Province dossier");
+
+{
+    var target = new ProvinceRecord
+    {
+        Name = "Bavaria", Morale = 62, Produces = ResourceType.Metal, Terrain = Terrain.Plains,
+        IsOwned = true, Provenance = Provenance.Observed,
+        Buildings =
+        [
+            new BuildingRecord { Name = "Industry", Level = 2, MaxLevel = 5 },
+            new BuildingRecord { Name = "Fortification", Level = 3, MaxLevel = 5 },
+        ],
+    };
+
+    var dossier = ProvinceDossier.Build(target, Array.Empty<Order>());
+    Check(dossier.Province.Name == "Bavaria" && dossier.Province.Morale == 62, "dossier carries the observed facts");
+    Check(dossier.Province.Terrain == Terrain.Plains && dossier.Province.Produces == ResourceType.Metal,
+        "dossier carries terrain and production");
+    Check(dossier.Buildings.Select(building => building.Name).SequenceEqual(new[] { "Industry", "Fortification" })
+          && dossier.Buildings.Select(building => building.Level).SequenceEqual(new[] { 2, 3 }),
+        "dossier lists the buildings known with their levels");
+    Check(dossier.BriefingAt is null && dossier.Findings.Count == 0 && dossier.OpenOrders.Count == 0,
+        "dossier without a briefing or findings is honest");
+
+    Order NamedOrder(string title, string[] targets, OrderStatus status) => new()
+    {
+        Title = title, Department = Department.Army, Objective = $"Objective {title}",
+        DedupeKey = title, AffectedTargets = targets.ToList(), Status = status,
+    };
+    var named = ProvinceDossier.Build(
+        target,
+        new[]
+        {
+            NamedOrder("Garrison Bavaria", ["Bavaria"], OrderStatus.Pending),
+            NamedOrder("Industry upgrade", ["Bavaria"], OrderStatus.Approved),
+            NamedOrder("Research Infantry", [], OrderStatus.Pending),
+            NamedOrder("Garrison Bavaria again", ["Bavaria"], OrderStatus.Completed),
+            NamedOrder("Hold Saxony", ["Saxony"], OrderStatus.Pending),
+            NamedOrder("Reinforce the Bavaria line", [], OrderStatus.InProgress),
+        });
+    Check(named.OpenOrders.Select(order => order.Title).SequenceEqual(new[]
+        { "Garrison Bavaria", "Industry upgrade", "Reinforce the Bavaria line" }),
+        "dossier names only open orders that name the province");
+
+    var cited = new Finding
+    {
+        Department = Department.Industry, Title = "Industry at level 2",
+        Detail = "A building in a province.", Severity = OperationalStatus.Caution,
+        Confidence = 0.7, Evidence = [target.Id],
+    };
+    var namedFinding = new Finding
+    {
+        Department = Department.Army, Title = "Capital Bavaria appears ungarrisoned",
+        Detail = "No friendly army was recorded.", Severity = OperationalStatus.Caution, Confidence = 0.55,
+    };
+    var other = new Finding
+    {
+        Department = Department.Research, Title = "Infantry is still at level 2",
+        Detail = "Research is available.", Severity = OperationalStatus.Caution, Confidence = 0.7,
+    };
+    var briefing = new Briefing
+    {
+        CampaignId = Guid.NewGuid(), GeneratedAt = DateTimeOffset.UtcNow,
+        Findings = [cited, namedFinding, other], NationalStatus = OperationalStatus.Caution,
+    };
+    var withBriefing = ProvinceDossier.Build(target, Array.Empty<Order>(), briefing);
+    Check(withBriefing.Findings.Count == 2, "dossier names findings by evidence or name");
+    Check(withBriefing.Findings.Any(finding => finding.Title.Contains("Industry at level 2"))
+          && withBriefing.Findings.Any(finding => finding.Title.Contains("ungarrisoned")),
+        "dossier keeps the findings that name the province");
+    Check(withBriefing.BriefingAt == briefing.GeneratedAt, "dossier carries when the briefing was made");
+}
+
 // MARK: Parity
 
 Section("Parity (C# against the Swift corpus)");

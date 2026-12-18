@@ -361,6 +361,94 @@ public static class Advisors
 
         if (ResourceShortage(campaign) is { } shortage) findings.Add(shortage);
 
+        // The market panel, when it has been read, turns a shortage into a
+        // purchase the player can actually make.
+        findings.AddRange(MarketBuying(campaign));
+
+        return findings;
+    }
+
+    /// <summary>The resources the economy reads as short on the recorded figures.</summary>
+    private static List<ResourceType> ShortResources(Campaign campaign)
+    {
+        var economy = campaign.Economy;
+        if (!economy.Provenance.IsUsable() || economy.Stock.Count == 0) return [];
+
+        var shortResources = new List<ResourceType>();
+        foreach (var resource in ResourceInfo.Stockpiled)
+        {
+            var stock = economy.StockOf(resource);
+            var income = economy.IncomeOf(resource);
+            if (stock is null || income is null) continue;
+
+            if (income <= 0 && stock < 1000)
+            {
+                shortResources.Add(resource);
+                continue;
+            }
+
+            var hours = StrategyRules.HoursRemaining(stock, income);
+            if (hours is null) continue;
+            if (hours < StrategyRules.ShortageHours) shortResources.Add(resource);
+        }
+        return shortResources;
+    }
+
+    /// <summary>
+    /// Buying advice from the market panel, for resources the economy reads as
+    /// short. Only an offer that was actually read is named, and the cheapest
+    /// per unit is chosen. With no market offers the production advice is
+    /// exactly what it was before the market was read.
+    /// </summary>
+    private static List<Finding> MarketBuying(Campaign campaign)
+    {
+        var findings = new List<Finding>();
+        var shortResources = ShortResources(campaign);
+        if (shortResources.Count == 0 || campaign.Market.Count == 0) return findings;
+
+        foreach (var resource in shortResources)
+        {
+            MarketOffer? offer = null;
+            foreach (var candidate in campaign.Market)
+            {
+                if (candidate.Resource != resource || candidate.Direction != MarketDirection.Buy
+                    || candidate.Quantity <= 0) continue;
+                if (offer is null || candidate.Price / candidate.Quantity < offer.Price / offer.Quantity)
+                    offer = candidate;
+            }
+            if (offer is null) continue;
+
+            var quantity = StrategyRules.CompactFigure(offer.Quantity);
+            var price = StrategyRules.CompactFigure(offer.Price);
+            findings.Add(new Finding
+            {
+                Department = Department.Production,
+                Title = $"Buy {resource.DisplayName()} on the market",
+                Detail =
+                    $"{resource.DisplayName()} is short at the recorded income. The market shows an offer to buy {quantity} {resource.DisplayName()} for {price} — the cheapest per unit on file.",
+                Severity = OperationalStatus.Caution,
+                Confidence = 0.8,
+                Evidence = [offer.Id],
+                Proposal = new Finding.OrderProposal
+                {
+                    Objective = $"Buy {resource.DisplayName()} from the market offer at {price}.",
+                    DedupeKey = $"market.buy.{resource.ToWire()}",
+                    AffectedTargets = [resource.DisplayName()],
+                    EstimatedMinutes = 5,
+                    ExpectedBenefit = "Covers the shortfall from an offer that is actually listed.",
+                    Risk =
+                        "The offer may be taken before you reach it. Check the price per unit against other offers before committing.",
+                    Steps =
+                    [
+                        GuidedStep.Create($"Open the stock market and select the offer for {resource.DisplayName()}.",
+                            "Market", "The offer's quantity and price are shown for confirmation."),
+                        GuidedStep.Create("Buy the offer and confirm the stock bar rose.", "Market",
+                            "The resource bar shows the increased stock."),
+                    ],
+                },
+            });
+        }
+
         return findings;
     }
 
@@ -478,6 +566,88 @@ public static class Advisors
             });
         }
 
+        // The market panel, when it has been read, turns a surplus into a
+        // sale the player can actually make.
+        findings.AddRange(MarketSelling(campaign));
+
+        return findings;
+    }
+
+    /// <summary>
+    /// The resources the economy reads as in surplus: stock above the surplus
+    /// hours of income, while income is positive.
+    /// </summary>
+    private static List<(ResourceType Resource, double Hours)> SurplusResources(Campaign campaign)
+    {
+        var surplus = new List<(ResourceType Resource, double Hours)>();
+        var economy = campaign.Economy;
+        if (!economy.Provenance.IsUsable() || economy.Stock.Count == 0) return surplus;
+
+        foreach (var resource in ResourceInfo.Stockpiled)
+        {
+            var stock = economy.StockOf(resource);
+            var income = economy.IncomeOf(resource);
+            if (stock is null || income is null || income <= 0) continue;
+            var hours = stock.Value / income.Value;
+            if (hours >= StrategyRules.SurplusHours) surplus.Add((resource, hours));
+        }
+        return surplus;
+    }
+
+    /// <summary>
+    /// Selling advice from the market panel, for resources sitting in surplus.
+    /// Only an offer that was actually read is named, and the best price per
+    /// unit is chosen. With no market offers the logistics advice is exactly
+    /// what it was before the market was read.
+    /// </summary>
+    private static List<Finding> MarketSelling(Campaign campaign)
+    {
+        var findings = new List<Finding>();
+        var surplus = SurplusResources(campaign);
+        if (surplus.Count == 0 || campaign.Market.Count == 0) return findings;
+
+        foreach (var (resource, hours) in surplus)
+        {
+            MarketOffer? offer = null;
+            foreach (var candidate in campaign.Market)
+            {
+                if (candidate.Resource != resource || candidate.Direction != MarketDirection.Sell
+                    || candidate.Quantity <= 0) continue;
+                if (offer is null || candidate.Price / candidate.Quantity > offer.Price / offer.Quantity)
+                    offer = candidate;
+            }
+            if (offer is null) continue;
+
+            var quantity = StrategyRules.CompactFigure(offer.Quantity);
+            var price = StrategyRules.CompactFigure(offer.Price);
+            findings.Add(new Finding
+            {
+                Department = Department.Logistics,
+                Title = $"Sell surplus {resource.DisplayName()} on the market",
+                Detail =
+                    $"{resource.DisplayName()} stock is at {(int)hours} hours of income, above the {(int)StrategyRules.SurplusHours}-hour surplus line. The market shows an offer to sell {quantity} {resource.DisplayName()} for {price} — the best price per unit on file.",
+                Severity = OperationalStatus.Sound,
+                Confidence = 0.7,
+                Evidence = [offer.Id],
+                Proposal = new Finding.OrderProposal
+                {
+                    Objective = $"Sell surplus {resource.DisplayName()} into the market offer at {price}.",
+                    DedupeKey = $"market.sell.{resource.ToWire()}",
+                    AffectedTargets = [resource.DisplayName()],
+                    EstimatedMinutes = 5,
+                    ExpectedBenefit = "Turns stock above what production needs into money without slowing output.",
+                    Risk = "Selling lowers the stock. Keep a reserve above the shortage line in case income falls.",
+                    Steps =
+                    [
+                        GuidedStep.Create($"Open the stock market and select the offer to sell {resource.DisplayName()}.",
+                            "Market", "The offer's quantity and price are shown for confirmation."),
+                        GuidedStep.Create("Sell the offer and confirm the stock bar still holds a reserve.", "Market",
+                            "Money rises and the stock stays above the shortage line."),
+                    ],
+                },
+            });
+        }
+
         return findings;
     }
 
@@ -565,6 +735,8 @@ public static class Advisors
     public static List<Finding> Research(Campaign campaign)
     {
         var findings = new List<Finding>();
+        findings.AddRange(ResearchObservations(campaign));
+
         if (!campaign.FriendlyArmies.Any()) return findings;
 
         var catalogue = UnitCatalogueRegistry.Shared;
@@ -643,6 +815,87 @@ public static class Advisors
                 ],
             },
         });
+
+        return findings;
+    }
+
+    /// <summary>
+    /// Advice from the research tree itself, when its entries have been read.
+    /// </summary>
+    /// <remarks>
+    /// The department advises from what the panel showed: the next level that
+    /// can be started now, with its day of availability and cost. An entry
+    /// whose day is still ahead is reported as upcoming, not as available.
+    /// Without entries on file this stays silent and falls back to the order of
+    /// battle. Mirrors observationFindings in Advisors.swift.
+    /// </remarks>
+    private static List<Finding> ResearchObservations(Campaign campaign)
+    {
+        var day = campaign.Nation.DayOfGame;
+        var entries = campaign.Research
+            .OrderBy(entry => entry.DayOfAvailability)
+            .ThenBy(entry => entry.Unit, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Level)
+            .ToList();
+        if (entries.Count == 0) return [];
+
+        static string CostText(Dictionary<ResourceType, double> cost) =>
+            string.Join(", ", cost
+                .OrderBy(pair => pair.Key.DisplayName(), StringComparer.Ordinal)
+                .Select(pair => $"{pair.Key.DisplayName()} {(int)pair.Value}"));
+
+        var findings = new List<Finding>();
+
+        var next = entries.FirstOrDefault(entry => entry.DayOfAvailability <= day);
+        if (next is not null)
+        {
+            findings.Add(new Finding
+            {
+                Department = Department.Research,
+                Title = $"{next.Unit} level {next.Level} is available to research",
+                Detail =
+                    $"The research tree shows {next.Unit} at level {next.Level}, available from day {next.DayOfAvailability}. Its cost is {CostText(next.Cost)}. Starting it fills one of your two research slots.",
+                Severity = OperationalStatus.Caution,
+                Confidence = 0.8,
+                Evidence = [next.Id],
+                Proposal = new Finding.OrderProposal
+                {
+                    Objective = $"Start research on {next.Unit} level {next.Level}.",
+                    DedupeKey = $"research.observed.{next.Unit.ToLowerInvariant()}.{next.Level}",
+                    AffectedTargets = [next.Unit],
+                    EstimatedMinutes = 5,
+                    ExpectedBenefit = $"Puts a research slot to work on the next level of {next.Unit}.",
+                    Risk =
+                        $"Research occupies one of only two slots. {CostText(next.Cost)} is spent from stock before the level can be used.",
+                    Steps =
+                    [
+                        GuidedStep.Create(
+                            $"Open the research panel and select the {UnitCatalogueRegistry.Shared.CategoryOf(next.Unit)?.ToWire() ?? "matching"} category.",
+                            "Research panel", "The research tree for that category is shown."),
+                        GuidedStep.Create($"Select level {next.Level} of {next.Unit} and start it.",
+                            "Research panel", "A research timer appears in one of the two slots."),
+                    ],
+                },
+            });
+        }
+
+        var upcoming = entries.Where(entry => entry.DayOfAvailability > day).ToList();
+        if (upcoming.Count > 0)
+        {
+            var list = string.Join(", ", upcoming.Take(3).Select(entry =>
+                $"{entry.Unit} level {entry.Level} on day {entry.DayOfAvailability}"));
+            findings.Add(new Finding
+            {
+                Department = Department.Research,
+                Title =
+                    $"{upcoming.Count} research entr{(upcoming.Count == 1 ? "y is" : "ies are")} not yet available",
+                Detail =
+                    $"The research tree shows {list}. Nothing can be started for these until their day of availability, so no slot is being wasted on them yet.",
+                Severity = OperationalStatus.Sound,
+                Confidence = 0.8,
+                Evidence = upcoming.Take(3).Select(entry => entry.Id).ToList(),
+            });
+        }
 
         return findings;
     }
@@ -773,7 +1026,7 @@ public static class Advisors
             .Where(report => report.Source is IntelSource.EspionageReport or IntelSource.SharedIntelligence)
             .ToList();
 
-        if (diplomaticIntel.Count == 0)
+        if (diplomaticIntel.Count == 0 && campaign.Diplomacy.Count == 0)
         {
             return
             [
@@ -805,9 +1058,12 @@ public static class Advisors
             ];
         }
 
-        return
-        [
-            new Finding
+        var findings = new List<Finding>();
+        if (campaign.Diplomacy.Count > 0) findings.AddRange(RelationFindings(campaign.Diplomacy));
+
+        if (diplomaticIntel.Count > 0)
+        {
+            findings.Add(new Finding
             {
                 Department = Department.Diplomacy,
                 Title = $"{diplomaticIntel.Count} diplomatic report{(diplomaticIntel.Count == 1 ? "" : "s")} on file",
@@ -816,8 +1072,72 @@ public static class Advisors
                 Severity = OperationalStatus.Sound,
                 Confidence = 0.8,
                 Evidence = diplomaticIntel.Select(report => report.Id).ToList(),
-            },
-        ];
+            });
+        }
+
+        return findings;
+    }
+
+    /// <summary>Advice from the diplomacy list itself, when its nations have been read.</summary>
+    private static List<Finding> RelationFindings(List<DiplomacyEntry> relations)
+    {
+        var findings = new List<Finding>();
+
+        var wars = relations.Where(entry => entry.Relation == DiplomaticRelation.War)
+            .OrderBy(entry => entry.Nation, StringComparer.Ordinal).ToList();
+        if (wars.Count > 0)
+        {
+            var names = string.Join(", ", wars.Select(entry => entry.Nation));
+            findings.Add(new Finding
+            {
+                Department = Department.Diplomacy,
+                Title = $"At war with {names}",
+                Detail =
+                    $"The diplomacy list shows {(wars.Count == 1 ? "a war" : "wars")} with {names}. Check the front with each before assuming a quiet border.",
+                Severity = OperationalStatus.Critical,
+                Confidence = 0.9,
+                Evidence = wars.Select(entry => entry.Id).ToList(),
+            });
+        }
+
+        var allies = relations.Where(entry =>
+                entry.Relation is DiplomaticRelation.Coalition or DiplomaticRelation.Alliance)
+            .OrderBy(entry => entry.Nation, StringComparer.Ordinal).ToList();
+        if (allies.Count > 0)
+        {
+            var names = string.Join(", ", allies.Select(entry => entry.Nation));
+            findings.Add(new Finding
+            {
+                Department = Department.Diplomacy,
+                Title = $"Aligned with {names}",
+                Detail =
+                    $"The diplomacy list shows coalition or alliance with {names}. Their wars are yours to weigh before you commit to a front.",
+                Severity = OperationalStatus.Sound,
+                Confidence = 0.9,
+                Evidence = allies.Select(entry => entry.Id).ToList(),
+            });
+        }
+
+        var others = relations
+            .Where(entry => entry.Relation is not (DiplomaticRelation.War
+                or DiplomaticRelation.Coalition or DiplomaticRelation.Alliance))
+            .OrderBy(entry => entry.Nation, StringComparer.Ordinal).ToList();
+        if (others.Count > 0)
+        {
+            var list = string.Join(", ", others.Select(entry =>
+                $"{entry.Nation} ({entry.Relation.ToWire()})"));
+            findings.Add(new Finding
+            {
+                Department = Department.Diplomacy,
+                Title = $"{others.Count} further relation{(others.Count == 1 ? "" : "s")} on file",
+                Detail = $"The diplomacy list also shows {list}.",
+                Severity = OperationalStatus.Sound,
+                Confidence = 0.9,
+                Evidence = others.Select(entry => entry.Id).ToList(),
+            });
+        }
+
+        return findings;
     }
 
     public static List<Finding> StrategicPlanning(Campaign campaign)

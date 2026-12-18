@@ -339,6 +339,38 @@ struct SupremeCommandView: View {
                 )
             }
             .buttonStyle(.plain)
+
+            NavigationLink {
+                CampaignDigestView(state: state)
+            } label: {
+                HStack {
+                    Image(systemName: "newspaper.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(CommandTheme.brass)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Campaign digest")
+                            .font(.system(size: 13))
+                            .foregroundStyle(CommandTheme.ink)
+                        Text("Decisions, accuracy, open orders and briefing at a glance")
+                            .font(.system(size: 11))
+                            .foregroundStyle(CommandTheme.inkTertiary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(CommandTheme.inkTertiary)
+                }
+                .padding(13)
+                .background(CommandTheme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(CommandTheme.hairline, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 

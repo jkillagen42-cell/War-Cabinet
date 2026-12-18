@@ -157,18 +157,37 @@ enum CombatSimulator {
         )
     }
 
+    /// The seed every comparison uses.
+    ///
+    /// It is the same for every candidate, so the ranks follow the
+    /// compositions rather than the rolls, and the same comparison can be
+    /// re-run to reproduce every figure exactly.
+    static let comparisonSeed: UInt64 = 0x5EED
+
     /// Compares several candidate army compositions against the same defender.
     ///
     /// This is what the Army General uses to answer "what should I bring",
-    /// rather than only "will this win".
+    /// rather than only "will this win". Every candidate is simulated with
+    /// the same `iterations` and from the same `seed`, so a comparison can
+    /// be audited: run it again with the same inputs and every figure
+    /// repeats. Ties in win probability keep the order the candidates were
+    /// given.
     static func compareCompositions(candidates: [Army],
                                     defender: Army,
                                     stance: CombatStance,
-                                    iterations: Int = 400) -> [(army: Army, result: SimulationResult)] {
-        candidates.map { candidate in
-            (candidate, run(attacker: candidate, defender: defender,
-                            stance: stance, iterations: iterations))
+                                    iterations: Int = 400,
+                                    seed: UInt64 = comparisonSeed) -> [(army: Army, result: SimulationResult)] {
+        candidates.enumerated().map { index, candidate in
+            (index: index, army: candidate,
+             result: run(attacker: candidate, defender: defender,
+                         stance: stance, iterations: iterations, seed: seed))
         }
-        .sorted { $0.result.winProbability > $1.result.winProbability }
+        .sorted {
+            if $0.result.winProbability != $1.result.winProbability {
+                return $0.result.winProbability > $1.result.winProbability
+            }
+            return $0.index < $1.index
+        }
+        .map { (army: $0.army, result: $0.result) }
     }
 }

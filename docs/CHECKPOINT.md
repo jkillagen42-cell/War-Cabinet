@@ -39,7 +39,7 @@ Neither was visible to the per-unit tests.
 - Nothing has been **run on Windows 11**. The Windows UI, Windows OCR, screen capture and LAN share are compiled but untested on a machine.
 - No real Call of War screenshot has been imported on either platform; extraction tests use synthetic text.
 - The unsigned iPhone IPA workflow and the Windows workflow have **not run on GitHub yet**.
-- Live capture (ReplayKit broadcast extension) remains a design with a protocol seam; the recommended path was screenshot import, which is what ships.
+- Live capture (ReplayKit broadcast extension) is added: the extension target compiles and its host-side reading passes the harness, but it has not been run against a real broadcast on an iPhone.
 - The test suites (XCTest and xUnit) have not been executed in their real runners.
 
 ## What comes next

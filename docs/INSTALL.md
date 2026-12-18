@@ -52,9 +52,12 @@ on the other.
 - Push Notifications, Siri, Widgets, App Clips, CarPlay, Universal Links and
   Apple Pay need entitlements or extensions. None of them are in this build,
   so nothing is lost.
-- **ReplayKit Broadcast Upload Extension** (live capture, phase 5) is not yet in
-  the project: adding it needs an extension target in `project.pbxproj`, which
-  cannot be added by tool here. Screenshot import is what this build uses.
+- **ReplayKit Broadcast Upload Extension** (live capture) is in the project and
+  is signed as part of the app. It writes only compact text records into the
+  shared App Group `group.com.organizationName.War-Cabinet-Mobile.shared`, so
+  SideStore must sign that App Group with your team's prefix. You start a
+  broadcast from Control Centre (or the picker in the Collection screen) and
+  stop it from Control Centre; iOS never starts one silently.
 - If the workflow fails because of signing: the workflow builds with
   `CODE_SIGNING_ALLOWED=NO`, so a failure is a build failure, not a signing
   problem. The workflow log shows the compiler errors.

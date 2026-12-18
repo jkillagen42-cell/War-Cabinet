@@ -170,6 +170,91 @@ struct ProductionItem: Codable, Hashable, Identifiable {
     var isBuilding: Bool
 }
 
+// MARK: - Research tree
+
+/// One research entry read from the research tree panel.
+///
+/// Entries are recorded by `PanelExtractor` when the panel was actually read.
+/// An entry is only created when the unit, level, day of availability and cost
+/// were all legible; otherwise nothing is recorded and the extractor reports
+/// which figure could not be read.
+struct ResearchEntry: Codable, Hashable, Identifiable {
+    var id = UUID()
+    /// The unit the entry is for, as named in the catalogue.
+    var unit: String
+    var level: Int
+    /// The day of the round on which this level becomes available.
+    var dayOfAvailability: Int
+    /// Resource costs shown with the entry.
+    var cost: [ResourceType: Double]
+    var provenance: Provenance
+    var observedAt: Date
+}
+
+// MARK: - Diplomacy
+
+/// A nation's relation to the player, as shown on the diplomacy list.
+enum DiplomaticRelation: String, Codable, CaseIterable, Identifiable {
+    case war = "War"
+    case peace = "Peace"
+    case rightOfWay = "Right of Way"
+    case sharedMap = "Shared Map"
+    case sharedIntelligence = "Shared Intelligence"
+    case coalition = "Coalition"
+    case alliance = "Alliance"
+    case unknown = "Unknown"
+
+    var id: String { rawValue }
+
+    /// How the Diplomacy department reads the relation.
+    var status: OperationalStatus {
+        switch self {
+        case .war: return .critical
+        case .peace, .rightOfWay, .sharedMap, .sharedIntelligence: return .caution
+        case .coalition, .alliance: return .sound
+        case .unknown: return .unknown
+        }
+    }
+}
+
+/// One nation's relation to the player, read from the diplomacy list.
+struct DiplomacyEntry: Codable, Hashable, Identifiable {
+    var id = UUID()
+    /// The other nation, as named on the diplomacy list.
+    var nation: String
+    var relation: DiplomaticRelation
+    var provenance: Provenance
+    var observedAt: Date
+}
+
+// MARK: - Market
+
+/// Whether a market offer is to buy or to sell the resource.
+enum MarketDirection: String, Codable, CaseIterable, Identifiable {
+    case buy = "Buy"
+    case sell = "Sell"
+
+    var id: String { rawValue }
+}
+
+/// One offer read from the stock market panel.
+///
+/// An offer is recorded only when the resource, the quantity, the price and
+/// the direction were all legible; otherwise nothing is recorded and the
+/// extractor reports which figure could not be read.
+struct MarketOffer: Codable, Hashable, Identifiable {
+    var id = UUID()
+    /// The resource being traded.
+    var resource: ResourceType
+    /// How much of the resource the offer is for.
+    var quantity: Double
+    /// What the offer costs, as the market screen showed it.
+    var price: Double
+    var direction: MarketDirection
+    var provenance: Provenance
+    var observedAt: Date
+}
+
 // MARK: - Campaign
 
 /// One game round. Separate rounds are separate campaigns, because the game
@@ -187,6 +272,12 @@ struct Campaign: Codable, Identifiable, Hashable {
     var intel: [IntelReport]
     var economy: EconomySnapshot
     var production: [ProductionItem]
+    /// Research entries read from the research tree panel.
+    var research: [ResearchEntry]
+    /// Nations' relations read from the diplomacy list.
+    var diplomacy: [DiplomacyEntry]
+    /// Offers read from the stock market panel.
+    var market: [MarketOffer]
 
     /// Standing orders from the Supreme Commander, which every general reads
     /// before forming a recommendation.
@@ -205,8 +296,39 @@ struct Campaign: Codable, Identifiable, Hashable {
         self.intel = []
         self.economy = .unknown
         self.production = []
+        self.research = []
+        self.diplomacy = []
+        self.market = []
         self.objectives = []
         self.lastCollection = nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, nation, createdAt, updatedAt
+        case provinces, armies, intel, economy, production
+        case research, diplomacy, market, objectives, lastCollection
+    }
+
+    /// Campaigns saved before the research tree and diplomacy list were
+    /// extracted have no such keys; they decode as empty rather than failing,
+    /// so an older campaign file still opens.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        nation = try container.decode(NationProfile.self, forKey: .nation)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        provinces = try container.decode([ProvinceRecord].self, forKey: .provinces)
+        armies = try container.decode([ArmyRecord].self, forKey: .armies)
+        intel = try container.decode([IntelReport].self, forKey: .intel)
+        economy = try container.decode(EconomySnapshot.self, forKey: .economy)
+        production = try container.decode([ProductionItem].self, forKey: .production)
+        research = try container.decodeIfPresent([ResearchEntry].self, forKey: .research) ?? []
+        diplomacy = try container.decodeIfPresent([DiplomacyEntry].self, forKey: .diplomacy) ?? []
+        market = try container.decodeIfPresent([MarketOffer].self, forKey: .market) ?? []
+        objectives = try container.decode([String].self, forKey: .objectives)
+        lastCollection = try container.decodeIfPresent(CollectionRecord.self, forKey: .lastCollection)
     }
 
     var friendlyArmies: [ArmyRecord] { armies.filter(\.isFriendly) }

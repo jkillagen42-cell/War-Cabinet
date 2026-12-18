@@ -43,6 +43,9 @@ struct Order: Codable, Identifiable, Hashable {
     /// Set when the player reports the order complete.
     var completedAt: Date?
     var failureReason: String?
+    /// What the Supreme Commander recorded about whether the expected
+    /// benefit arrived. Nil until recorded.
+    var outcome: OrderOutcome?
 
     init(title: String,
          department: Department,
@@ -141,6 +144,22 @@ enum OrderStatus: String, Codable, CaseIterable, Identifiable {
     var isDecided: Bool {
         self == .completed || self == .rejected || self == .failed || self == .expired
     }
+}
+
+// MARK: - Order outcome
+
+/// Whether an order that was carried out achieved the benefit it promised.
+///
+/// This is the Supreme Commander's judgement, recorded on the order itself;
+/// it is never an observation and never evidence. `unknown` is for a result
+/// that could not be told, and counts neither way in the ranking, as does an
+/// order with no outcome recorded.
+enum OrderOutcome: String, Codable, CaseIterable, Identifiable {
+    case achieved = "Achieved"
+    case notAchieved = "Not Achieved"
+    case unknown = "Unknown"
+
+    var id: String { rawValue }
 }
 
 // MARK: - Guided execution

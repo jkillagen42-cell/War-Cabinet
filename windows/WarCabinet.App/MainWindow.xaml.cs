@@ -282,7 +282,7 @@ public partial class MainWindow : Window
         if (order is null) return;
         OrderTitle.Text = order.Title;
         OrderDetail.Text =
-            $"Objective: {order.Objective}\nDepartment: {order.Department.ToWire()}\nResources: {string.Join(", ", order.RequiredResources.Select(pair => $"{pair.Key.DisplayName()} {pair.Value}"))}\nBenefit: {order.ExpectedBenefit}\nRisk: {order.Risk}\nConfidence: {order.ConfidenceBand.Label()}\nReasoning: {order.Reasoning}\nExpires: {order.ExpiresAt:yyyy-MM-dd HH:mm}";
+            $"Objective: {order.Objective}\nDepartment: {order.Department.ToWire()}\nResources: {string.Join(", ", order.RequiredResources.Select(pair => $"{pair.Key.DisplayName()} {pair.Value}"))}\nBenefit: {order.ExpectedBenefit}\nRisk: {order.Risk}\nConfidence: {order.ConfidenceBand.Label()}\nReasoning: {order.Reasoning}\nExpires: {order.ExpiresAt:yyyy-MM-dd HH:mm}\nOutcome: {order.Outcome?.Label() ?? "Not recorded"}";
         OrderSteps.Text = order.GuidedSteps.Count == 0
             ? "No guided steps yet."
             : "Guided steps:\n" + string.Join("\n", order.GuidedSteps.Select((step, i) =>
@@ -359,6 +359,35 @@ public partial class MainWindow : Window
             order.FailureReason = "Reported failed by the Supreme Commander.";
             order.CompletedAt = DateTimeOffset.UtcNow;
         }, "Order recorded as failed.");
+
+    private void OnOutcomeAchieved(object sender, RoutedEventArgs e) => RecordOutcome(OrderOutcome.Achieved);
+
+    private void OnOutcomeNotAchieved(object sender, RoutedEventArgs e) => RecordOutcome(OrderOutcome.NotAchieved);
+
+    private void OnOutcomeUnknown(object sender, RoutedEventArgs e) => RecordOutcome(OrderOutcome.Unknown);
+
+    /// <summary>
+    /// Records the Supreme Commander's judgement of whether an approved or
+    /// completed order achieved its expected benefit. The outcome is kept on
+    /// the order; nothing else in the campaign is changed, and no observation
+    /// is touched.
+    /// </summary>
+    private void RecordOutcome(OrderOutcome outcome)
+    {
+        var order = SelectedOrder;
+        if (order is null) return;
+        if (order.Status is not (OrderStatus.Approved or OrderStatus.Completed))
+        {
+            SetStatus("An outcome can be recorded on an approved or completed order.");
+            return;
+        }
+        MutateSelected(o => o.Outcome = outcome, outcome switch
+        {
+            OrderOutcome.Achieved => "Outcome recorded as achieved.",
+            OrderOutcome.NotAchieved => "Outcome recorded as not achieved.",
+            _ => "Outcome recorded as unknown: the benefit could not be told.",
+        });
+    }
 
     private void OnApproveAll(object sender, RoutedEventArgs e)
     {
@@ -488,6 +517,35 @@ public partial class MainWindow : Window
         if (result.Armies.Count > 0) campaign.Armies.AddRange(result.Armies);
         if (result.Production.Count > 0) campaign.Production = result.Production;
         if (result.Intel.Count > 0) campaign.Intel.AddRange(result.Intel);
+        if (result.Research.Count > 0)
+        {
+            foreach (var entry in result.Research)
+            {
+                campaign.Research.RemoveAll(existing =>
+                    string.Equals(existing.Unit, entry.Unit, StringComparison.OrdinalIgnoreCase)
+                    && existing.Level == entry.Level);
+                campaign.Research.Add(entry);
+            }
+        }
+        if (result.Diplomacy.Count > 0)
+        {
+            foreach (var entry in result.Diplomacy)
+            {
+                campaign.Diplomacy.RemoveAll(existing =>
+                    string.Equals(existing.Nation, entry.Nation, StringComparison.OrdinalIgnoreCase));
+                campaign.Diplomacy.Add(entry);
+            }
+        }
+        if (result.Market.Count > 0)
+        {
+            foreach (var offer in result.Market)
+            {
+                campaign.Market.RemoveAll(existing =>
+                    existing.Resource == offer.Resource && existing.Direction == offer.Direction
+                    && existing.Quantity == offer.Quantity && existing.Price == offer.Price);
+                campaign.Market.Add(offer);
+            }
+        }
         if (result.Panel == PanelKind.MainMap)
             SetStatus("Map frame: nothing recorded — the map carries only decorative labels and marker counts.");
         _store.Save(campaign);
@@ -553,6 +611,7 @@ public partial class MainWindow : Window
 
     private List<ArmyUnit> _attacker = [];
     private List<ArmyUnit> _defender = [];
+    private List<(string Name, Army Army)> _candidates = [];
 
     private void OnAddAttackerUnit(object sender, RoutedEventArgs e) => AddUnit(_attacker, AttackerUnit, AttackerLevel, AttackerCount, AttackerList, "attacker");
     private void OnAddDefenderUnit(object sender, RoutedEventArgs e) => AddUnit(_defender, DefenderUnit, DefenderLevel, DefenderCount, DefenderList, "defender");
@@ -613,6 +672,100 @@ public partial class MainWindow : Window
     }
 
     private void SetResult(string text) => SimulationResult.Text = text;
+
+    // MARK: Candidate comparison
+
+    private static string CompositionText(Army army)
+    {
+        var units = string.Join(", ", army.Units
+            .Select(unit => $"{unit.Unit} L{unit.Level} ×{unit.Count}")
+            .OrderBy(text => text, StringComparer.Ordinal));
+        return units.Length == 0
+            ? $"{army.Doctrine.ToWire()} · {army.Terrain.DisplayName()} · no units"
+            : $"{army.Doctrine.ToWire()} · {army.Terrain.DisplayName()} · {units}";
+    }
+
+    private static bool SameComposition(Army left, Army right) =>
+        left.Doctrine == right.Doctrine && left.Terrain == right.Terrain &&
+        left.Units.Select(unit => $"{unit.Unit}|{unit.Level}|{unit.Count}|{unit.HealthFraction:0.00}")
+            .OrderBy(text => text, StringComparer.Ordinal)
+            .SequenceEqual(right.Units
+                .Select(unit => $"{unit.Unit}|{unit.Level}|{unit.Count}|{unit.HealthFraction:0.00}")
+                .OrderBy(text => text, StringComparer.Ordinal));
+
+    private void OnAddCandidate(object sender, RoutedEventArgs e)
+    {
+        if (_attacker.Count == 0)
+        {
+            SetStatus("Add attacker units first.");
+            return;
+        }
+        var doctrine = (Doctrine)Math.Max(0, DoctrineCombo.SelectedIndex);
+        var candidate = BuildSide("Attacker", _attacker, AttackerTerrain, AttackerCore, AttackerFort, doctrine);
+        if (_candidates.Any(held => SameComposition(held.Army, candidate)))
+        {
+            SetStatus("That composition is already a candidate.");
+            return;
+        }
+        _candidates.Add(($"Candidate {_candidates.Count + 1}", candidate));
+        ComparisonList.Items.Clear();
+        ComparisonNote.Text = string.Empty;
+        RefreshCandidates();
+    }
+
+    private void OnClearCandidates(object sender, RoutedEventArgs e)
+    {
+        _candidates.Clear();
+        ComparisonList.Items.Clear();
+        ComparisonNote.Text = string.Empty;
+        RefreshCandidates();
+    }
+
+    private void RefreshCandidates()
+    {
+        CandidatesList.Items.Clear();
+        foreach (var (name, army) in _candidates)
+            CandidatesList.Items.Add($"{name} — {CompositionText(army)}");
+    }
+
+    private void OnCompareCandidates(object sender, RoutedEventArgs e)
+    {
+        if (_candidates.Count < 2 || _defender.Count == 0)
+        {
+            SetStatus("Hold two or more candidates and a defender, then compare.");
+            return;
+        }
+        var doctrine = (Doctrine)Math.Max(0, DoctrineCombo.SelectedIndex);
+        var defender = BuildSide("Defender", _defender, DefenderTerrain, DefenderCore, DefenderFort, doctrine);
+        var stance = StanceCombo.SelectedIndex switch
+        {
+            1 => CombatStance.AttackerOnly,
+            2 => CombatStance.AirAttack,
+            3 => CombatStance.AirPatrol,
+            _ => CombatStance.Mutual,
+        };
+        var iterations = int.TryParse(IterationsBox.Text, out var requested) ? requested : _settings.SimulationIterations;
+        var budget = CombatSimulator.IterationBudget(iterations, _settings.RespectThermalState);
+
+        var ranked = CombatSimulator.CompareCompositions(
+            _candidates.Select(held => held.Army).ToList(),
+            defender, stance, budget, CombatSimulator.ComparisonSeed);
+
+        ComparisonList.Items.Clear();
+        for (var index = 0; index < ranked.Count; index++)
+        {
+            var entry = ranked[index];
+            var name = _candidates
+                .Where(held => SameComposition(held.Army, entry.Army))
+                .Select(held => held.Name)
+                .FirstOrDefault() ?? $"Candidate {index + 1}";
+            ComparisonList.Items.Add(
+                $"#{index + 1} · {name} — win {entry.Result.WinProbability * 100:0.#}% · losses {entry.Result.AttackerLossLow:0}–{entry.Result.AttackerLossHigh:0} units · surviving {entry.Result.ExpectedAttackerSurvivors:0.#} units · {CompositionText(entry.Army)}");
+        }
+        ComparisonNote.Text =
+            $"{budget} simulations per candidate, each at seed {CombatSimulator.ComparisonSeed}. Compare again to reproduce every figure exactly." +
+            (budget < _settings.SimulationIterations ? " The computer is under load, so the odds are coarser than usual." : string.Empty);
+    }
 
     // MARK: Campaigns, reports, LAN
 
@@ -702,12 +855,56 @@ public partial class MainWindow : Window
             : "Emergency stop released.");
     }
 
+    /// <summary>
+    /// The round at a glance, as text: decisions taken, department accuracy,
+    /// open orders, provinces needing attention and the latest briefing.
+    /// Read-only — built only from what the campaign store already holds.
+    /// </summary>
+    private static string DigestSummary(CampaignDigest digest)
+    {
+        var lines = new List<string>
+        {
+            $"Approved {digest.Approved} · rejected {digest.Rejected} · failed {digest.Failed}",
+        };
+
+        lines.Add(digest.Departments.Count == 0
+            ? "Department accuracy: no decisions on file."
+            : "Department accuracy: " + string.Join(" · ", digest.Departments.Select(entry =>
+                $"{entry.Department.ShortTitle()} {Math.Round(entry.Accuracy * 100):0}% ({entry.Approved}/{entry.Total})")));
+
+        lines.Add(digest.OpenOrders.Count == 0
+            ? "Open orders: none."
+            : $"Open orders ({digest.OpenOrders.Count}): " + string.Join(" · ", digest.OpenOrders.Select(order =>
+                $"[{order.Status.Label()}] {order.Title}")));
+
+        lines.Add(digest.ProvincesNeedingAttention.Count == 0
+            ? "Provinces needing attention: none below the morale watch line."
+            : "Provinces needing attention: " + string.Join(", ", digest.ProvincesNeedingAttention.Select(province =>
+                $"{province.Name} {province.Morale:0}%")));
+
+        lines.Add(digest.Briefing is { } briefing
+            ? $"Latest briefing: {briefing.NationalStatus.Label()}, {briefing.Findings.Count} findings, {briefing.OpenFindings.Count} above advisory"
+            : "Latest briefing: the cabinet has not met.");
+
+        lines.Add("Last collection " + (digest.LastCollection is { } collection
+            ? $"{collection:yyyy-MM-dd HH:mm}"
+            : "none on file") + " · last briefing " + (digest.LastBriefing is { } briefingAt
+            ? $"{briefingAt:yyyy-MM-dd HH:mm}"
+            : "none"));
+
+        return string.Join("\n", lines);
+    }
+
     private void RefreshReports()
     {
         CampaignReport.Text = _active is null ? string.Empty :
             $"{_active.Name} · Day {_active.Nation.DayOfGame} · {_active.Nation.Doctrine.ToWire()}\n" +
             $"Provinces {_active.Provinces.Count} (owned {_active.OwnedProvinces.Count()}, critical morale {_active.CriticalProvinces.Count}) · armies {_active.Armies.Count} · intel {_active.Intel.Count}\n" +
             $"Average morale {( _active.AverageMorale is { } morale ? $"{morale:0}%" : "unknown")} · objectives {_active.Objectives.Count}";
+
+        DigestText.Text = _active is null
+            ? string.Empty
+            : DigestSummary(CampaignDigest.Build(_active, _orders, _briefing));
 
         TimelineList.Items.Clear();
         if (_active is not null)
@@ -728,6 +925,16 @@ public partial class MainWindow : Window
         {
             foreach (var report in _active.Intel)
                 ReportsList.Items.Add($"[INTEL] {report.Subject}: {report.Summary} ({(report.IsConfirmed ? "confirmed" : "inferred")})");
+        }
+
+        // Recorded outcomes are the Supreme Commander's own judgement, not
+        // observations; they are shown in the report against the order they
+        // were recorded on.
+        foreach (var order in _orders)
+        {
+            if (order.Outcome is { } outcome)
+                ReportsList.Items.Add(
+                    $"[ORDER] {order.Title} — {order.Status.Label()}, outcome {outcome.Label()}");
         }
     }
 

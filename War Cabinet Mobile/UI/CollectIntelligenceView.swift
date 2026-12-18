@@ -10,6 +10,7 @@ struct CollectIntelligenceView: View {
     @State private var pickerItems: [PhotosPickerItem] = []
     @State private var isProcessing = false
     @State private var guidance: [PanelKind] = []
+    @State private var capture: (any ScreenCapturing)?
 
     private var doctrine: Doctrine {
         state.activeCampaign?.nation.doctrine ?? .allies
@@ -35,6 +36,16 @@ struct CollectIntelligenceView: View {
         .onChange(of: pickerItems) {
             guard !pickerItems.isEmpty else { return }
             Task { await importSelected() }
+        }
+        .onChange(of: session.state) {
+            // The session has ended (its timeout, or the stop button); ask a
+            // broadcast that is still running to end too.
+            if session.state != .running, capture?.isCapturing == true {
+                capture?.stop()
+            }
+        }
+        .onAppear {
+            capture?.refresh()
         }
     }
 
@@ -156,29 +167,94 @@ struct CollectIntelligenceView: View {
     // MARK: Live capture
 
     private var liveCapturePanel: some View {
-        Panel(title: "Live Screen Capture", overline: "ReplayKit", status: .caution) {
-            Text("iOS does not allow an app to read another app's screen directly. The supported route is a ReplayKit broadcast: you start it from Control Centre, play the game, and stop it when done.")
-                .font(.system(size: 12))
-                .foregroundStyle(CommandTheme.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        Panel(
+            title: "Live Screen Capture",
+            overline: "ReplayKit",
+            status: capture?.isCapturing == true ? .critical : .caution
+        ) {
+            if let capture, capture.isCapturing {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(CommandTheme.signalRed)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: CommandTheme.signalRed.opacity(0.8), radius: 5)
+                    Text("RECORDING — live screen capture")
+                        .font(.commandMono(12, weight: .medium))
+                        .foregroundStyle(CommandTheme.signalRed)
+                }
 
-            Text("A broadcast extension runs under a hard 50 MB memory ceiling, so it downsamples frames and recognises text inside the extension, handing back only small structured records. Screenshots remain the more reliable route and are recommended.")
-                .font(.system(size: 11))
-                .foregroundStyle(CommandTheme.inkTertiary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Divider().overlay(CommandTheme.hairline)
-
-            HStack(spacing: 7) {
-                Image(systemName: "info.circle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CommandTheme.signalAmber)
-                Text("Live capture is not active in this build. Use screenshot import.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(CommandTheme.signalAmber)
+                Text("The broadcast is running and its frames are being read. It ends by itself in \(formattedTime(capture.secondsRemaining)), and stops wherever you stop it from Control Centre.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CommandTheme.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Button("Stop Capture") {
+                    capture.stop()
+                    session.stop(reason: "Stopped by the Supreme Commander")
+                    finishSession()
+                }
+                .buttonStyle(CommandButtonStyle(tint: CommandTheme.signalRed))
+            } else {
+                Text("iOS does not allow an app to read another app's screen directly. The supported route is a ReplayKit broadcast: start it here or from Control Centre, then tap Start Broadcast in the sheet — iOS never starts one silently — and stop it from Control Centre when done.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CommandTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Text("The extension runs under a hard 50 MB memory ceiling, so it downsamples each frame, reads its text with Vision inside the extension, and hands back only small text records in the shared container.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(CommandTheme.inkTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider().overlay(CommandTheme.hairline)
+
+                if capture != nil {
+                    Text("Watching for a broadcast. The session ends by itself in \(formattedTime(session.secondsRemaining)).")
+                        .font(.system(size: 11))
+                        .foregroundStyle(CommandTheme.signalAmber)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 10) {
+                        Button("Watch for a Live Broadcast") {
+                            armLiveCapture()
+                        }
+                        .buttonStyle(CommandButtonStyle(tint: CommandTheme.brass))
+
+                        BroadcastPickerView(
+                            preferredExtension: LiveCaptureWire.extensionBundleIdentifier
+                        )
+                        .frame(width: 44, height: 44)
+                    }
+                }
             }
         }
+    }
+
+    /// Arms the live capture path: starts a bounded session and watches the
+    /// shared container for the broadcast the player starts.
+    private func armLiveCapture() {
+        if session.state != .running {
+            session = CollectionSession(timeout: TimeInterval(state.settings.captureTimeoutSeconds))
+            session.start()
+        }
+
+        let live = ReplayKitCapture()
+        live.onFrame = { frame in
+            guard let result = session.process(recognisedText: frame.text, doctrine: doctrine) else { return }
+            Task { @MainActor in
+                recordsApplied += await apply(result)
+            }
+        }
+        live.onEnded = { reason in
+            Task { @MainActor in
+                session.stop(reason: reason)
+                if let summary = session.summary {
+                    await state.recordCollection(summary)
+                }
+                capture = nil
+            }
+        }
+        live.arm(timeout: session.timeout)
+        capture = live
     }
 
     // MARK: Log
@@ -215,7 +291,7 @@ struct CollectIntelligenceView: View {
                 .foregroundStyle(CommandTheme.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            ForEach([PanelKind.resourceBar, .province, .armyComposition, .armyInfo, .productionQueue, .constructionQueue, .researchTree, .diplomacy, .espionageReport], id: \.self) { panel in
+            ForEach([PanelKind.resourceBar, .province, .armyComposition, .armyInfo, .productionQueue, .constructionQueue, .researchTree, .diplomacy, .market, .espionageReport], id: \.self) { panel in
                 HStack(alignment: .top, spacing: 8) {
                     Text(panel.rawValue)
                         .font(.commandMono(10, weight: .semibold))
@@ -257,55 +333,10 @@ struct CollectIntelligenceView: View {
 
     @State private var recordsApplied = 0
 
-    /// Merges an extraction into the campaign, replacing records that describe
-    /// the same thing and adding the rest.
+    /// Merges an extraction into the campaign through the state's one path —
+    /// the same one a shared screenshot applies through.
     private func apply(_ result: ExtractionResult) async -> Int {
-        guard let campaign = state.activeCampaign else { return 0 }
-        var applied = 0
-
-        if let economy = result.economy {
-            await state.setEconomy(economy)
-            applied += 1
-        }
-
-        if !result.provinces.isEmpty {
-            var provinces = campaign.provinces
-            for incoming in result.provinces {
-                if let index = provinces.firstIndex(where: {
-                    $0.name.lowercased() == incoming.name.lowercased()
-                }) {
-                    var merged = incoming
-                    merged.id = provinces[index].id
-                    provinces[index] = merged
-                } else {
-                    provinces.append(incoming)
-                }
-            }
-            await state.replaceProvinces(provinces)
-            applied += result.provinces.count
-        }
-
-        if !result.armies.isEmpty {
-            var armies = campaign.armies
-            armies.append(contentsOf: result.armies)
-            await state.replaceArmies(armies)
-            applied += result.armies.count
-        }
-
-        if !result.production.isEmpty {
-            var production = campaign.production
-            production.append(contentsOf: result.production)
-            await state.setProduction(production)
-            applied += result.production.count
-        }
-
-        if !result.intel.isEmpty {
-            for report in result.intel {
-                await state.addIntel(report)
-            }
-            applied += result.intel.count
-        }
-
+        let applied = await state.applyExtraction(result)
         session.finish()
         return applied
     }

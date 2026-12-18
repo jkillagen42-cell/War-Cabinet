@@ -367,6 +367,49 @@ do {
     check((ranked.first?.result.winProbability ?? 0) >= (ranked.last?.result.winProbability ?? 0), "ranking order")
 }
 
+do {
+    let defender = simArmy([("Infantry", 2, 10)])
+    let candidates = [simArmy([("Militia", 1, 5)]), simArmy([("Heavy Tank", 4, 20)])]
+
+    let first = CombatSimulator.compareCompositions(
+        candidates: candidates, defender: defender, stance: .mutual, iterations: 60, seed: 4242
+    )
+    let second = CombatSimulator.compareCompositions(
+        candidates: candidates, defender: defender, stance: .mutual, iterations: 60, seed: 4242
+    )
+    check(first.count == 2, "comparison holds both candidates")
+    check(first.map(\.result.winProbability) == second.map(\.result.winProbability), "comparison repeats from the same seed")
+    check(first.map(\.result.attackerLossLow) == second.map(\.result.attackerLossLow), "loss band repeats from the same seed")
+    check(first.map(\.result.attackerLossHigh) == second.map(\.result.attackerLossHigh), "loss band high repeats")
+    check(first.map(\.result.expectedAttackerSurvivors) == second.map(\.result.expectedAttackerSurvivors), "survivors repeat from the same seed")
+
+    let defaulted = CombatSimulator.compareCompositions(
+        candidates: candidates, defender: defender, stance: .mutual, iterations: 60
+    )
+    check(CombatSimulator.comparisonSeed == 0x5EED, "the comparison seed is fixed")
+    check(defaulted.map(\.result.winProbability) == first.map(\.result.winProbability),
+          "seeded comparison matches the fixed default seed")
+
+    for entry in first {
+        check(entry.result.iterations == 60, "every candidate ran at the same budget")
+        check(entry.result.attackerLossLow <= entry.result.attackerLossHigh, "each candidate has a loss band")
+        check(entry.result.expectedAttackerSurvivors >= 0 && entry.result.expectedAttackerSurvivors <= Double(entry.army.totalUnits), "each candidate has surviving units")
+        check(entry.result.expectedDefenderSurvivors >= 0 && entry.result.expectedDefenderSurvivors <= Double(defender.totalUnits), "the defender's survivors are bounded")
+    }
+    check(first.first?.army == candidates[1], "the stronger composition ranks first")
+}
+
+do {
+    var first = simArmy([("Heavy Tank", 4, 20)])
+    first.name = "First"
+    var second = simArmy([("Heavy Tank", 4, 20)])
+    second.name = "Second"
+    let ranked = CombatSimulator.compareCompositions(
+        candidates: [first, second], defender: simArmy([("Infantry", 2, 10)]), stance: .mutual, iterations: 40
+    )
+    check(ranked.map(\.army.name) == ["First", "Second"], "ties keep the given order")
+}
+
 // MARK: Panel classification
 
 section("Panel classification")
@@ -505,6 +548,167 @@ do {
     check(result.intel.count == 1, "espionage intel count")
     check(result.intel.first?.isConfirmed == true, "espionage report is confirmed")
     check(result.intel.first?.source == .espionageReport, "espionage source")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Infantry", "Level 3", "Day of availability 12", "f1200,o800"]),
+        panel: .researchTree,
+        doctrine: .allies
+    )
+    check(result.research.count == 1, "research entry recorded")
+    let entry = result.research.first
+    check(entry?.unit == "Infantry", "research unit")
+    check(entry?.level == 3, "research level")
+    check(entry?.dayOfAvailability == 12, "research day of availability")
+    check(entry?.cost[.food] == 1200 && entry?.cost[.oil] == 800, "research cost")
+    check(entry?.provenance == .observed, "research provenance")
+    check(result.recordCount == 1, "research record count")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Infantry", "Level 3", "f1200,o800"]),
+        panel: .researchTree,
+        doctrine: .allies
+    )
+    check(result.research.isEmpty, "research entry without a day is not recorded")
+    check(!result.unreadableFields.isEmpty, "research entry without a day says why")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Germany", "War", "France", "Coalition", "Italy", "Shared Intelligence"]),
+        panel: .diplomacy,
+        doctrine: .allies
+    )
+    check(result.diplomacy.count == 3, "diplomacy entries recorded")
+    check(result.diplomacy.contains { $0.nation == "Germany" && $0.relation == .war && $0.provenance == .observed }, "diplomacy war")
+    check(result.diplomacy.contains { $0.nation == "France" && $0.relation == .coalition }, "diplomacy coalition")
+    check(result.diplomacy.contains { $0.nation == "Italy" && $0.relation == .sharedIntelligence }, "diplomacy shared intelligence")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["War"]),
+        panel: .diplomacy,
+        doctrine: .allies
+    )
+    check(result.diplomacy.isEmpty, "diplomacy relation without a nation is not recorded")
+    check(!result.unreadableFields.isEmpty, "diplomacy relation without a nation says why")
+}
+
+do {
+    var campaign = Campaign(name: "Observed")
+    campaign.nation.dayOfGame = 10
+    campaign.research = [ResearchEntry(unit: "Infantry", level: 3, dayOfAvailability: 8, cost: [.food: 1200], provenance: .observed, observedAt: Date())]
+    campaign.diplomacy = [DiplomacyEntry(nation: "Germany", relation: .war, provenance: .observed, observedAt: Date())]
+
+    let research = ResearchAdvisor.findings(for: campaign)
+    check(research.contains { $0.title.contains("available to research") && $0.severity == .caution }, "research advisor advises from observation")
+    let diplomacy = DiplomacyAdvisor.findings(for: campaign)
+    check(diplomacy.contains { $0.title == "At war with Germany" && $0.severity == .critical }, "diplomacy advisor advises from observation")
+    let briefing = Cabinet.convene(on: campaign)
+    check(briefing.evidenceQuality.observed > 0, "cabinet counts observation provenance")
+}
+
+// MARK: Market panel
+
+section("Market")
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Food", "10,000", "1,200", "Buy"]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.count == 1, "market offer recorded")
+    let offer = result.market.first
+    check(offer?.resource == .food, "market offer resource")
+    check(offer?.quantity == 10_000, "market offer quantity")
+    check(offer?.price == 1_200, "market offer price")
+    check(offer?.direction == .buy, "market offer direction")
+    check(offer?.provenance == .observed, "market offer provenance")
+    check(result.recordCount == 1, "market record count")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens([
+            "Food", "10,000", "1,200", "Buy",
+            "Metal", "5,000", "900", "Sell",
+        ]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.count == 2, "market offers separate at the next resource name")
+    check(result.market.contains { $0.resource == .metal && $0.direction == .sell && $0.quantity == 5_000 && $0.price == 900 }, "market metal sell offer")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Food", "10,000", "Buy"]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.isEmpty, "market offer without a price is not recorded")
+    check(result.unreadableFields.contains { $0.contains("Food") && $0.contains("price") }, "market offer without a price says why")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Food", "10,000", "1,200"]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.isEmpty, "market offer without a direction is not recorded")
+    check(result.unreadableFields.contains { $0.contains("Food") && $0.contains("direction") }, "market offer without a direction says why")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Sell 10,000 Food for 1,200 Money"]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.count == 1, "inline market row recorded")
+    check(result.market.first?.quantity == 10_000 && result.market.first?.price == 1_200 && result.market.first?.direction == .sell, "inline market row figures")
+}
+
+do {
+    let result = PanelExtractor.extract(
+        from: tokens(["Market", "Offer", "Sell", "Buy", "Price"]),
+        panel: .market,
+        doctrine: .allies
+    )
+    check(result.market.isEmpty && result.isEmpty, "market with no offers records nothing")
+    check(!result.unreadableFields.isEmpty, "market with no offers says why")
+}
+
+do {
+    var campaign = Campaign(name: "Market")
+    campaign.nation.dayOfGame = 10
+    campaign.economy = EconomySnapshot(
+        stock: [.food: 400, .metal: 9_000, .goods: 9_000, .oil: 9_000, .rareMaterials: 9_000],
+        hourlyIncome: [.food: 100, .metal: 100, .goods: 100, .oil: 100, .rareMaterials: 100],
+        provenance: .observed, observedAt: Date()
+    )
+    campaign.market = [
+        MarketOffer(resource: .food, quantity: 10_000, price: 1_200, direction: .buy, provenance: .observed, observedAt: Date()),
+        MarketOffer(resource: .metal, quantity: 5_000, price: 900, direction: .sell, provenance: .observed, observedAt: Date()),
+    ]
+    let production = ProductionAdvisor.findings(for: campaign)
+    check(production.contains { $0.title.contains("Buy Food on the market") && $0.severity == .caution && $0.proposal?.dedupeKey == "market.buy.food" }, "production advisor advises buying from a real offer")
+    check(production.contains { $0.title.contains("Buy Food on the market") && $0.detail.contains("10.0k") && $0.detail.contains("1.2k") }, "production advisor names the offer's figures")
+    let logistics = LogisticsAdvisor.findings(for: campaign)
+    check(logistics.contains { $0.title.contains("Sell surplus Metal on the market") && $0.severity == .sound && $0.proposal?.dedupeKey == "market.sell.metal" }, "logistics advisor advises selling from a real offer")
+    let briefing = Cabinet.convene(on: campaign)
+    check(briefing.evidenceQuality.observed >= 2, "cabinet counts market provenance")
+
+    var noMarket = campaign
+    noMarket.market = []
+    check(!ProductionAdvisor.findings(for: noMarket).contains { $0.title.contains("market") }, "no market offers means no production market advice")
+    check(!LogisticsAdvisor.findings(for: noMarket).contains { $0.title.contains("market") }, "no market offers means no logistics market advice")
 }
 
 // MARK: Fingerprints
@@ -834,6 +1038,431 @@ do {
 
 check(InterchangeDocument.currentSchemaVersion >= 1, "schema version")
 check(StoreError.unsupportedSchema(99).errorDescription?.contains("newer version") == true, "unsupported schema explains itself")
+
+// MARK: Live capture
+
+section("Live capture")
+
+do {
+    let line = LiveCaptureLine(t: "Food", x: 0.1, y: 0.8, w: 0.2, h: 0.05, c: 0.9)
+    let data = LiveCaptureCoding.line(LiveCaptureRecord(
+        kind: .frame, at: 1_700_000_000, lines: [line, LiveCaptureLine(t: "Goods", x: 0.1, y: 0.7, w: 0.2, h: 0.05, c: 0.85)]
+    ))
+    let decoded = data.flatMap { LiveCaptureCoding.record($0) }
+    check(decoded?.kind == .frame, "live record round trip kind")
+    check(decoded?.lines?.count == 2, "live record round trip line count")
+    check(decoded?.lines?.first?.t == "Food" && decoded?.lines?.first?.c == 0.9, "live record round trip line")
+}
+
+do {
+    let ended = LiveCaptureRecord(kind: .ended, at: 1_700_000_000, reason: "Stopped from Control Centre.")
+    let decoded = LiveCaptureCoding.line(ended).flatMap { LiveCaptureCoding.record($0) }
+    check(decoded?.reason == "Stopped from Control Centre.", "live ended reason round trip")
+    check(decoded?.lines == nil, "live ended has no lines")
+}
+
+do {
+    let line = LiveCaptureLine(t: "Food", x: 0.1, y: 0.8, w: 0.2, h: 0.05, c: 0.9)
+    let record = LiveCaptureRecord(kind: .frame, at: 0, lines: [line])
+    let text = record.recognisedText
+    check(text.count == 1, "live recognised text count")
+    check(text.first?.text == "Food", "live recognised text content")
+    check(text.first?.boundingBox.origin.y == 0.8, "live recognised text bounding box")
+    check(text.first?.confidence == 0.9, "live recognised text confidence")
+}
+
+do {
+    let container = FileManager.default.temporaryDirectory
+        .appendingPathComponent("warcabinet-verify-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: container) }
+
+    let capture = ReplayKitCapture(container: container)
+    capture.arm(timeout: 60)
+
+    if let armURL = LiveCaptureWire.armURL(in: container),
+       let armData = try? Data(contentsOf: armURL),
+       let arm = try? JSONDecoder().decode(LiveCaptureArm.self, from: armData) {
+        check(arm.timeoutSeconds == 60, "live arming timeout written for the extension")
+    } else {
+        check(false, "live arming timeout was not written")
+    }
+
+    if let url = LiveCaptureWire.recordsURL(in: container) {
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+
+        var received: [[RecognisedText]] = []
+        capture.onFrame = { received.append($0.text) }
+
+        var data = LiveCaptureCoding.line(LiveCaptureRecord(
+            kind: .started, at: Date().timeIntervalSince1970, timeout: 60
+        )) ?? Data()
+        data.append(LiveCaptureCoding.line(LiveCaptureRecord(
+            kind: .frame, at: Date().timeIntervalSince1970,
+            lines: [LiveCaptureLine(t: "Food", x: 0, y: 0.9, w: 0.1, h: 0.05, c: 0.9)]
+        )) ?? Data())
+        try? data.write(to: url)
+
+        let records = capture.readNewRecords()
+        check(records.count == 2, "live host read records")
+        check(capture.isCapturing, "live capture is reported as recording")
+        check(received.count == 1 && received.first?.first?.text == "Food", "live frame delivered to the session")
+        check(capture.readNewRecords().isEmpty, "live records are read once")
+
+        capture.stop()
+        if let stopURL = LiveCaptureWire.stopRequestURL(in: container) {
+            check(FileManager.default.fileExists(atPath: stopURL.path), "live stop request written")
+        } else {
+            check(false, "live stop request path missing")
+        }
+
+        var endedReason: String?
+        capture.onEnded = { endedReason = $0 }
+        if let endedData = LiveCaptureCoding.line(LiveCaptureRecord(
+            kind: .ended, at: Date().timeIntervalSince1970, reason: "Live capture timed out after 60 seconds."
+        )), let handle = try? FileHandle(forWritingTo: url) {
+            try? handle.seekToEnd()
+            try? handle.write(contentsOf: endedData)
+            try? handle.close()
+        }
+        _ = capture.readNewRecords()
+        check(!capture.isCapturing, "live ended record ends the capture")
+        check(endedReason == "Live capture timed out after 60 seconds.", "live ended reason delivered")
+    }
+}
+
+// MARK: Ranking from decisions
+
+section("Ranking from decisions")
+
+func decidedOrder(_ key: String, _ department: Department, _ status: OrderStatus) -> Order {
+    var order = Order(title: "T-\(key)", department: department, objective: "Objective \(key)", dedupeKey: key)
+    order.status = status
+    return order
+}
+
+func completedOrder(_ key: String, _ department: Department, _ outcome: OrderOutcome?) -> Order {
+    var order = decidedOrder(key, department, .completed)
+    order.outcome = outcome
+    return order
+}
+
+func proposalBriefing(_ proposals: [(key: String, department: Department, confidence: Double)]) -> Briefing {
+    Briefing(
+        campaignID: UUID(), generatedAt: Date(),
+        findings: proposals.map { proposal in
+            Finding(
+                department: proposal.department, title: "T-\(proposal.key)", detail: "Reasoning",
+                severity: .caution, confidence: proposal.confidence, evidence: [],
+                proposal: Finding.OrderProposal(objective: "Objective \(proposal.key)", dedupeKey: proposal.key)
+            )
+        },
+        conflicts: [], priorities: [], nationalStatus: .caution,
+        evidenceQuality: Briefing.EvidenceQuality(observed: 0, estimated: 0, unreadable: 0)
+    )
+}
+
+do {
+    let history = DecisionHistory(orders: [
+        decidedOrder("a", .army, .approved), decidedOrder("a", .army, .approved),
+        decidedOrder("b", .army, .rejected), decidedOrder("c", .air, .failed),
+        decidedOrder("d", .naval, .pending), decidedOrder("e", .naval, .completed),
+        decidedOrder("f", .naval, .expired),
+    ])
+    check(history.tally(forAction: "a") == DecisionHistory.Tally(approved: 2), "history counts approvals by action")
+    check(history.tally(forAction: "b") == DecisionHistory.Tally(rejected: 1), "history counts rejections by action")
+    check(history.tally(forAction: "d") == DecisionHistory.Tally(), "pending is not a decision")
+    check(history.tally(forAction: "e") == DecisionHistory.Tally(approved: 1), "completed counts as an approval")
+    check(history.tally(for: .army) == DecisionHistory.Tally(approved: 2, rejected: 1), "history counts by department")
+    check(history.tally(for: .naval) == DecisionHistory.Tally(approved: 1), "department with a completed order")
+}
+
+do {
+    let drafted = Cabinet.draftOrders(
+        from: proposalBriefing([("rejected", .army, 0.6), ("approved", .army, 0.6)]),
+        existing: [
+            decidedOrder("rejected", .army, .rejected), decidedOrder("rejected", .army, .rejected),
+            decidedOrder("approved", .army, .completed), decidedOrder("approved", .army, .completed),
+        ],
+        settings: .default
+    )
+    check(drafted.count == 2, "ranking drafts both proposals")
+    check(drafted.first?.dedupeKey == "approved", "an approved action ranks above a rejected one")
+    check((drafted.first?.confidence ?? 0) > 0.6, "approved advice is lifted")
+    check((drafted.last?.confidence ?? 1) < 0.6, "rejected advice is lowered")
+}
+
+do {
+    let drafted = Cabinet.draftOrders(
+        from: proposalBriefing([("tripped", .army, 0.5), ("fresh", .army, 0.5)]),
+        existing: [decidedOrder("tripped", .army, .failed)],
+        settings: .default
+    )
+    check(drafted.first?.dedupeKey == "fresh", "failed advice ranks below fresh advice")
+    check((drafted.last?.confidence ?? 1) < 0.5, "failed advice is lowered")
+}
+
+do {
+    let drafted = Cabinet.draftOrders(
+        from: proposalBriefing([("a", .army, 0.5), ("b", .air, 0.5)]),
+        existing: [decidedOrder("x", .army, .approved), decidedOrder("y", .air, .failed)],
+        settings: .default
+    )
+    let army = drafted.first { $0.department == .army }
+    let air = drafted.first { $0.department == .air }
+    check((army?.confidence ?? 0) > 0.5, "accurate department is lifted")
+    check((air?.confidence ?? 0) < 0.5, "department that was wrong is lowered")
+    check((army?.confidence ?? 0) > (air?.confidence ?? 1), "accurate department outweighs the other")
+}
+
+do {
+    var approvedWithOutcome = decidedOrder("a", .army, .approved)
+    approvedWithOutcome.outcome = .achieved
+    let history = DecisionHistory(orders: [
+        completedOrder("c", .army, .achieved),
+        completedOrder("d", .army, .notAchieved),
+        completedOrder("e", .air, .unknown),
+        completedOrder("f", .air, nil),
+        approvedWithOutcome,
+    ])
+    check(history.outcomeTally(for: .army) == DecisionHistory.OutcomeTally(achieved: 1, missed: 1),
+          "history counts recorded outcomes on completed orders only")
+    check(history.outcomeTally(for: .air) == DecisionHistory.OutcomeTally(),
+          "unknown and unrecorded outcomes count neither way")
+    check(history.outcomeTally(for: .naval) == DecisionHistory.OutcomeTally(),
+          "a department with no completed outcomes counts neither way")
+}
+
+do {
+    let drafted = Cabinet.draftOrders(
+        from: proposalBriefing([("a", .army, 0.5), ("b", .air, 0.5), ("c", .naval, 0.5)]),
+        existing: [
+            completedOrder("done", .army, .achieved),
+            completedOrder("missed", .air, .notAchieved),
+            completedOrder("plain", .naval, nil),
+        ],
+        settings: .default
+    )
+    let army = drafted.first { $0.department == .army }
+    let air = drafted.first { $0.department == .air }
+    let naval = drafted.first { $0.department == .naval }
+    check((army?.confidence ?? 0) > (naval?.confidence ?? 1), "achieved advice outweighs unjudged advice")
+    check((naval?.confidence ?? 0) > (air?.confidence ?? 1), "missed advice weighs below unjudged advice")
+}
+
+do {
+    let evidenceID = UUID()
+    let finding = Finding(
+        department: .army, title: "T-k", detail: "Reasoning", severity: .caution, confidence: 0.5,
+        evidence: [evidenceID],
+        proposal: Finding.OrderProposal(
+            objective: "Objective k", dedupeKey: "k", affectedTargets: ["Bavaria"],
+            estimatedMinutes: 30, expectedBenefit: "Benefit", risk: "Risk"
+        )
+    )
+    let briefing = Briefing(
+        campaignID: UUID(), generatedAt: Date(), findings: [finding], conflicts: [], priorities: [],
+        nationalStatus: .caution,
+        evidenceQuality: Briefing.EvidenceQuality(observed: 1, estimated: 0, unreadable: 0)
+    )
+    let drafted = Cabinet.draftOrders(from: briefing, existing: [decidedOrder("x", .army, .approved)], settings: .default)
+    let order = drafted.first
+    check(order?.dedupeKey == "k" && order?.objective == "Objective k" && order?.title == "T-k", "ranking leaves the proposal's words alone")
+    check(order?.reasoning == "Reasoning", "ranking leaves the reasoning alone")
+    check(order?.evidence == [evidenceID], "ranking leaves the evidence alone")
+    check(order?.affectedTargets == ["Bavaria"] && order?.estimatedMinutes == 30, "ranking leaves the proposal's targets alone")
+    check(order?.confidence == 0.6, "ranking changes only the confidence")
+}
+
+do {
+    let history = DecisionHistory(orders: [
+        decidedOrder("a", .army, .approved), decidedOrder("a", .army, .approved),
+        decidedOrder("a", .army, .approved), decidedOrder("a", .army, .approved),
+    ])
+    check(DecisionRanking.confidence(1.0, forAction: "a", department: .army, history: history) == 1.0, "confidence is clamped at one")
+    check(DecisionRanking.confidence(0.0, forAction: "z", department: .naval, history: history) == 0.0, "confidence is clamped at zero")
+}
+
+do {
+    let drafted = Cabinet.draftOrders(
+        from: proposalBriefing([("b", .army, 0.5), ("a", .army, 0.5)]),
+        existing: [], settings: .default
+    )
+    check(drafted.map(\.dedupeKey) == ["b", "a"], "ties keep the cabinet's own order")
+}
+
+// MARK: Share extension hand-in
+
+section("Share extension hand-in")
+
+do {
+    let container = FileManager.default.temporaryDirectory
+        .appendingPathComponent("warcabinet-verify-share-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: container) }
+
+    let inbox = ShareInbox(container: container)
+    let roundID = UUID()
+    inbox.publish(round: roundID, name: "Europe 22", doctrine: .axis)
+
+    if let url = ShareWire.activeURL(in: container),
+       let data = try? Data(contentsOf: url),
+       let round = try? JSONDecoder().decode(SharedRound.self, from: data) {
+        check(round.id == roundID && round.name == "Europe 22", "the open round is published for the extension")
+        check(round.doctrine == Doctrine.axis.rawValue && round.asDoctrine == .axis, "the doctrine is published for the extension")
+    } else {
+        check(false, "the open round was not published")
+    }
+
+    // What the extension writes on Import: one folder, the images and their record.
+    let shareID = UUID()
+    let campaignID = UUID()
+    if let pending = ShareWire.pendingURL(in: container) {
+        let folder = pending.appendingPathComponent(shareID.uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? Data("first".utf8).write(to: folder.appendingPathComponent("image-1"))
+        let capture = SharedCapture(
+            id: shareID, campaignID: campaignID, campaignName: "Europe 22",
+            doctrine: Doctrine.axis.rawValue, addedAt: 1_700_000_000, images: ["image-1"]
+        )
+        if let encoded = try? JSONEncoder().encode(capture) {
+            try? encoded.write(to: folder.appendingPathComponent("share.json"))
+        }
+
+        let pendingCaptures = inbox.pending()
+        check(pendingCaptures.count == 1, "the app reads the shared capture")
+        check(pendingCaptures.first?.campaignID == campaignID, "the capture names its round")
+        check(pendingCaptures.first?.campaignName == "Europe 22", "the capture names the round's title")
+        check(inbox.imageData(named: "image-1", in: capture) == Data("first".utf8), "the shared image is handed over as it was")
+        check(inbox.imageData(named: "missing", in: capture) == nil, "a missing image is not invented")
+
+        inbox.remove(shareID)
+        check(inbox.pending().isEmpty, "a capture is cleared from the inbox once applied")
+        check(inbox.imageData(named: "image-1", in: capture) == nil, "a removed capture leaves no image behind")
+    }
+
+    inbox.clearActive()
+    if let url = ShareWire.activeURL(in: container) {
+        check(!FileManager.default.fileExists(atPath: url.path), "closing the round clears the hint")
+    }
+}
+
+// MARK: Campaign digest
+
+section("Campaign digest")
+
+func digestOrder(_ key: String, _ department: Department, _ status: OrderStatus) -> Order {
+    var order = Order(title: "T-\(key)", department: department, objective: "Objective \(key)", dedupeKey: key)
+    order.status = status
+    return order
+}
+
+do {
+    let digest = CampaignDigest.build(
+        campaign: Campaign(name: "Digest Round"),
+        orders: [
+            digestOrder("a1", .army, .approved), digestOrder("a2", .army, .approved),
+            digestOrder("a3", .army, .rejected), digestOrder("b1", .air, .approved),
+            digestOrder("b2", .air, .rejected), digestOrder("c1", .naval, .failed),
+            digestOrder("p1", .production, .pending), digestOrder("e1", .research, .expired),
+        ],
+        briefing: nil
+    )
+    check(digest.approved == 3 && digest.rejected == 2 && digest.failed == 1, "digest counts decisions taken")
+    check(digest.departments.map(\.department) == [.army, .air, .naval], "digest ranks departments by accuracy")
+    check(digest.departments.first?.approved == 2 && digest.departments.first?.total == 3, "digest keeps the decisions behind the figure")
+    check(abs((digest.departments.first?.accuracy ?? 0) - 2.0 / 3.0) < 1e-9, "digest accuracy is approved over decided")
+    check(digest.departments.first?.status == .caution && digest.departments.last?.status == .critical, "digest reads accuracy as a status")
+    check(digest.openOrders.map(\.dedupeKey) == ["a1", "a2", "b1", "p1"], "digest lists open orders only")
+    check(digest.briefing == nil && digest.lastBriefing == nil && digest.lastCollection == nil, "digest without a briefing or collection says so")
+}
+
+do {
+    var campaign = Campaign(name: "Digest Round")
+    campaign.provinces = [
+        ProvinceRecord(name: "Hold", isCapital: false, isUrban: false, morale: 85, produces: nil, terrain: .plains, buildings: [], isOwned: true, provenance: .observed, observedAt: Date()),
+        ProvinceRecord(name: "Watch", isCapital: false, isUrban: false, morale: 55, produces: nil, terrain: .plains, buildings: [], isOwned: true, provenance: .observed, observedAt: Date()),
+        ProvinceRecord(name: "Crisis", isCapital: true, isUrban: true, morale: 30, produces: nil, terrain: .plains, buildings: [], isOwned: true, provenance: .observed, observedAt: Date()),
+        ProvinceRecord(name: "Enemy", isCapital: false, isUrban: false, morale: 10, produces: nil, terrain: .plains, buildings: [], isOwned: false, provenance: .observed, observedAt: Date()),
+    ]
+    let collectionAt = Date().addingTimeInterval(-3600)
+    campaign.lastCollection = CollectionRecord(
+        startedAt: collectionAt.addingTimeInterval(-60), endedAt: collectionAt,
+        framesRead: 3, framesUnreadable: 0, recordsCreated: 2, recordsUpdated: 0
+    )
+    let briefing = Briefing(
+        campaignID: campaign.id, generatedAt: Date().addingTimeInterval(-600),
+        findings: [], conflicts: [], priorities: ["Army: Hold the line"], nationalStatus: .sound,
+        evidenceQuality: Briefing.EvidenceQuality(observed: 2, estimated: 0, unreadable: 0)
+    )
+    let digest = CampaignDigest.build(campaign: campaign, orders: [], briefing: briefing)
+    check(digest.provincesNeedingAttention.map(\.name) == ["Crisis", "Watch"], "digest names owned provinces below the watch line, worst first")
+    check(digest.briefing?.generatedAt == briefing.generatedAt && digest.lastBriefing == briefing.generatedAt, "digest carries the latest briefing and when it was made")
+    check(digest.lastCollection == collectionAt, "digest carries when the last collection was made")
+}
+
+// MARK: Province dossier
+
+section("Province dossier")
+
+do {
+    let target = ProvinceRecord(
+        name: "Bavaria", isCapital: false, isUrban: true, morale: 62,
+        produces: .metal, terrain: .plains,
+        buildings: [
+            BuildingRecord(name: "Industry", level: 2, maxLevel: 5),
+            BuildingRecord(name: "Fortification", level: 3, maxLevel: 5),
+        ],
+        isOwned: true, provenance: .observed, observedAt: Date()
+    )
+    var pending = Order(title: "Garrison Bavaria", department: .army, objective: "Move a garrison", dedupeKey: "garrison", affectedTargets: ["Bavaria"])
+    pending.status = .pending
+    var completed = Order(title: "Garrison Bavaria again", department: .army, objective: "Move a garrison", dedupeKey: "garrison2", affectedTargets: ["Bavaria"])
+    completed.status = .completed
+    var titled = Order(title: "Reinforce the Bavaria line", department: .army, objective: "Hold", dedupeKey: "reinforce")
+    titled.status = .inProgress
+    var unrelated = Order(title: "Hold Saxony", department: .army, objective: "Hold", dedupeKey: "hold", affectedTargets: ["Saxony"])
+    unrelated.status = .pending
+
+    let cited = Finding(
+        department: .industry, title: "Industry at level 2", detail: "A building in a province.",
+        severity: .caution, confidence: 0.7, evidence: [target.id]
+    )
+    let named = Finding(
+        department: .army, title: "Capital Bavaria appears ungarrisoned", detail: "No friendly army was recorded.",
+        severity: .caution, confidence: 0.55, evidence: []
+    )
+    let other = Finding(
+        department: .research, title: "Infantry is still at level 2", detail: "Research is available.",
+        severity: .caution, confidence: 0.7, evidence: []
+    )
+    let briefing = Briefing(
+        campaignID: UUID(), generatedAt: Date(), findings: [cited, named, other],
+        conflicts: [], priorities: [], nationalStatus: .caution,
+        evidenceQuality: Briefing.EvidenceQuality(observed: 1, estimated: 0, unreadable: 0)
+    )
+
+    let dossier = ProvinceDossier.build(
+        province: target,
+        orders: [pending, completed, titled, unrelated],
+        briefing: briefing
+    )
+    check(dossier.province.name == "Bavaria" && dossier.province.morale == 62, "dossier carries the observed facts")
+    check(dossier.province.terrain == .plains && dossier.province.produces == .metal, "dossier carries terrain and production")
+    check(dossier.province.provenance == .observed, "dossier keeps provenance")
+    check(dossier.buildings.map(\.name) == ["Industry", "Fortification"] && dossier.buildings.map(\.level) == [2, 3], "dossier lists the buildings known with their levels")
+    check(dossier.openOrders.map(\.title) == ["Garrison Bavaria", "Reinforce the Bavaria line"], "dossier names only open orders that name the province")
+    check(dossier.findings.count == 2 && dossier.findings.contains { $0.title.contains("Industry at level 2") } && dossier.findings.contains { $0.title.contains("ungarrisoned") }, "dossier names findings by evidence or name")
+    check(dossier.briefingAt == briefing.generatedAt, "dossier carries when the briefing was made")
+
+    let bare = ProvinceRecord(
+        name: "Saxony", isCapital: false, isUrban: false, morale: 80,
+        produces: nil, terrain: .plains, buildings: [], isOwned: true,
+        provenance: .observed, observedAt: Date()
+    )
+    let empty = ProvinceDossier.build(province: bare, orders: [], briefing: nil)
+    check(empty.briefingAt == nil && empty.findings.isEmpty && empty.buildings.isEmpty && empty.openOrders.isEmpty, "dossier without a briefing or findings is honest")
+}
 
 // MARK: Summary
 

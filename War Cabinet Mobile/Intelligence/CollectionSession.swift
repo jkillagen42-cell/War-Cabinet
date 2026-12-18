@@ -139,46 +139,59 @@ final class CollectionSession {
 
         do {
             let text = try await TextRecogniser.recognise(in: cgImage)
-            guard !text.isEmpty else {
-                framesUnreadable += 1
-                append("No text found in a frame.", status: .caution)
-                return nil
-            }
-
-            let classification = PanelClassifier.classify(text)
-            guard classification.kind != .unknown else {
-                framesUnreadable += 1
-                append("Frame not recognised as a game panel. Nothing recorded.", status: .caution)
-                return nil
-            }
-
-            let result = PanelExtractor.extract(
-                from: text,
-                panel: classification.kind,
-                doctrine: doctrine
-            )
-
-            framesRead += 1
-
-            if result.isEmpty {
-                let reason = result.unreadableFields.first ?? "Nothing usable was found."
-                append("\(classification.kind.rawValue): \(reason)", status: .caution)
-                return nil
-            }
-
-            recordsCreated += result.recordCount
-            append("\(classification.kind.rawValue): \(result.recordCount) record\(result.recordCount == 1 ? "" : "s").", status: .sound)
-
-            if classification.isAmbiguous, let runnerUp = classification.runnerUp {
-                append("Panel could be \(runnerUp.rawValue) rather than \(classification.kind.rawValue). Check the records before trusting them.", status: .caution)
-            }
-
-            return result
+            return extract(from: text, doctrine: doctrine)
         } catch {
             framesUnreadable += 1
             append(error.localizedDescription, status: .critical)
             return nil
         }
+    }
+
+    /// Processes one live frame: the broadcast extension has already read its
+    /// text with Vision, so only classification and extraction remain — the
+    /// same ones an imported screenshot goes through.
+    func process(recognisedText text: [RecognisedText], doctrine: Doctrine) -> ExtractionResult? {
+        guard state == .running else { return nil }
+        return extract(from: text, doctrine: doctrine)
+    }
+
+    /// Classifies and extracts one frame of recognised text.
+    private func extract(from text: [RecognisedText], doctrine: Doctrine) -> ExtractionResult? {
+        guard !text.isEmpty else {
+            framesUnreadable += 1
+            append("No text found in a frame.", status: .caution)
+            return nil
+        }
+
+        let classification = PanelClassifier.classify(text)
+        guard classification.kind != .unknown else {
+            framesUnreadable += 1
+            append("Frame not recognised as a game panel. Nothing recorded.", status: .caution)
+            return nil
+        }
+
+        let result = PanelExtractor.extract(
+            from: text,
+            panel: classification.kind,
+            doctrine: doctrine
+        )
+
+        framesRead += 1
+
+        if result.isEmpty {
+            let reason = result.unreadableFields.first ?? "Nothing usable was found."
+            append("\(classification.kind.rawValue): \(reason)", status: .caution)
+            return nil
+        }
+
+        recordsCreated += result.recordCount
+        append("\(classification.kind.rawValue): \(result.recordCount) record\(result.recordCount == 1 ? "" : "s").", status: .sound)
+
+        if classification.isAmbiguous, let runnerUp = classification.runnerUp {
+            append("Panel could be \(runnerUp.rawValue) rather than \(classification.kind.rawValue). Check the records before trusting them.", status: .caution)
+        }
+
+        return result
     }
 
     // MARK: Logging

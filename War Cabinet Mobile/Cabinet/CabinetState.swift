@@ -26,6 +26,9 @@ final class CabinetState {
     private(set) var loadError: String?
 
     private let store = CampaignStore.shared
+    /// The hand-in from the share extension: the app publishes the open round
+    /// for it to show, and reads what it handed over.
+    private let sharedInbox = ShareInbox()
 
     // MARK: Derived accessors
 
@@ -65,6 +68,21 @@ final class CabinetState {
             loadError = error.localizedDescription
             isLoaded = true
         }
+        publishActiveRound()
+    }
+
+    /// Tells the share extension which round is open, so it can show the
+    /// player which round a screenshot will be imported into.
+    private func publishActiveRound() {
+        guard let campaign = activeCampaign else {
+            sharedInbox.clearActive()
+            return
+        }
+        sharedInbox.publish(
+            round: campaign.id,
+            name: campaign.name,
+            doctrine: campaign.nation.doctrine
+        )
     }
 
     // MARK: Campaign lifecycle
@@ -81,12 +99,14 @@ final class CabinetState {
         briefing = nil
         await persist(campaign)
         lastAction = "Opened \(campaign.name)"
+        publishActiveRound()
     }
 
     func selectCampaign(_ id: UUID) async {
         activeCampaignID = id
         orders = (try? await store.loadOrders(campaignID: id)) ?? []
         briefing = nil
+        publishActiveRound()
     }
 
     func deleteCampaign(_ id: UUID) async {
@@ -101,6 +121,7 @@ final class CabinetState {
             }
         }
         lastAction = "Campaign deleted"
+        publishActiveRound()
     }
 
     // MARK: Campaign mutation
@@ -124,6 +145,7 @@ final class CabinetState {
 
     func updateNation(_ update: (inout NationProfile) -> Void) async {
         await mutateActive { update(&$0.nation) }
+        publishActiveRound()
     }
 
     func setObjectives(_ objectives: [String]) async {
@@ -162,8 +184,52 @@ final class CabinetState {
         await mutateActive { $0.intel.append(report) }
     }
 
+    /// Records a research entry. A later reading of the same unit and level
+    /// replaces the earlier one, so the panel's latest figure is what is kept.
+    func addResearch(_ entry: ResearchEntry) async {
+        await mutateActive { campaign in
+            campaign.research.removeAll {
+                $0.unit.lowercased() == entry.unit.lowercased() && $0.level == entry.level
+            }
+            campaign.research.append(entry)
+        }
+    }
+
+    /// Records a nation's relation. A later reading for the same nation
+    /// replaces the earlier one.
+    func addDiplomacy(_ entry: DiplomacyEntry) async {
+        await mutateActive { campaign in
+            campaign.diplomacy.removeAll { $0.nation.lowercased() == entry.nation.lowercased() }
+            campaign.diplomacy.append(entry)
+        }
+    }
+
+    /// Records a market offer. A later reading of the same offer — same
+    /// resource, direction, quantity and price — replaces the earlier one.
+    func addMarket(_ offer: MarketOffer) async {
+        await mutateActive { campaign in
+            campaign.market.removeAll {
+                $0.resource == offer.resource && $0.direction == offer.direction
+                    && $0.quantity == offer.quantity && $0.price == offer.price
+            }
+            campaign.market.append(offer)
+        }
+    }
+
+    func setMarket(_ offers: [MarketOffer]) async {
+        await mutateActive { $0.market = offers }
+    }
+
     func setEconomy(_ economy: EconomySnapshot) async {
         await mutateActive { $0.economy = economy }
+    }
+
+    func setResearch(_ entries: [ResearchEntry]) async {
+        await mutateActive { $0.research = entries }
+    }
+
+    func setDiplomacy(_ entries: [DiplomacyEntry]) async {
+        await mutateActive { $0.diplomacy = entries }
     }
 
     func setProduction(_ items: [ProductionItem]) async {
@@ -274,6 +340,29 @@ final class CabinetState {
         lastAction = "Order recorded as failed."
     }
 
+    /// Records the Supreme Commander's judgement of whether an approved or
+    /// completed order achieved its expected benefit. The outcome is kept
+    /// on the order; nothing else in the campaign is changed, and no
+    /// observation is touched.
+    func recordOutcome(_ outcome: OrderOutcome, for orderID: UUID) async {
+        guard let index = orders.firstIndex(where: { $0.id == orderID }) else { return }
+        let status = orders[index].status
+        guard status == .approved || status == .completed else {
+            lastAction = "An outcome can be recorded on an approved or completed order."
+            return
+        }
+        orders[index].outcome = outcome
+        await persistOrders()
+        switch outcome {
+        case .achieved:
+            lastAction = "Outcome recorded as achieved."
+        case .notAchieved:
+            lastAction = "Outcome recorded as not achieved."
+        case .unknown:
+            lastAction = "Outcome recorded as unknown: the benefit could not be told."
+        }
+    }
+
     /// Approves every pending, unexpired order after the caller has shown the
     /// itemised confirmation.
     func approveAllPending() async {
@@ -363,5 +452,133 @@ final class CabinetState {
         await persist(campaign)
         try await store.saveOrders(orders, campaignID: campaign.id)
         lastAction = "Imported \(campaign.name)"
+        publishActiveRound()
+    }
+
+    // MARK: Shared screenshots
+
+    /// Imports any screenshots the share extension handed over.
+    ///
+    /// Each share was taken only after the player tapped Import in the
+    /// extension — that tap is the authorisation. The images are read through
+    /// a collection session with the same Vision OCR, classification,
+    /// extraction and provenance path as the in-app picker, and merged into
+    /// the round the share was made for. A share is removed from the inbox
+    /// only once it has been applied.
+    @discardableResult
+    func importPendingShares() async -> Int {
+        let pending = sharedInbox.pending()
+        guard !pending.isEmpty else { return 0 }
+
+        var totalApplied = 0
+        for share in pending {
+            guard let campaign = campaigns.first(where: { $0.id == share.campaignID }) else {
+                sharedInbox.remove(share.id)
+                lastAction = "A shared screenshot was for a round no longer on this phone."
+                continue
+            }
+            if activeCampaignID != campaign.id {
+                await selectCampaign(campaign.id)
+            }
+
+            let session = CollectionSession(timeout: TimeInterval(settings.captureTimeoutSeconds))
+            session.start()
+            var applied = 0
+            for name in share.images {
+                guard let data = sharedInbox.imageData(named: name, in: share) else { continue }
+                guard let result = await session.process(
+                    imageData: data,
+                    doctrine: campaign.nation.doctrine
+                ) else { continue }
+                applied += await applyExtraction(result)
+            }
+            session.finish()
+            if let record = session.summary {
+                await recordCollection(record)
+            }
+            sharedInbox.remove(share.id)
+            totalApplied += applied
+            lastAction = applied > 0
+                ? "Imported \(applied) record\(applied == 1 ? "" : "s") from \(share.images.count) shared screenshot\(share.images.count == 1 ? "" : "s")."
+                : "A shared screenshot of \(share.images.count) image\(share.images.count == 1 ? "" : "s") held nothing new."
+        }
+        return totalApplied
+    }
+
+    /// Merges an extraction into the active campaign, replacing records that
+    /// describe the same thing and adding the rest.
+    ///
+    /// This is the one merging path: the in-app picker and a shared
+    /// screenshot both apply through it.
+    @discardableResult
+    func applyExtraction(_ result: ExtractionResult) async -> Int {
+        guard let campaign = activeCampaign else { return 0 }
+        var applied = 0
+
+        if let economy = result.economy {
+            await setEconomy(economy)
+            applied += 1
+        }
+
+        if !result.provinces.isEmpty {
+            var provinces = campaign.provinces
+            for incoming in result.provinces {
+                if let index = provinces.firstIndex(where: {
+                    $0.name.lowercased() == incoming.name.lowercased()
+                }) {
+                    var merged = incoming
+                    merged.id = provinces[index].id
+                    provinces[index] = merged
+                } else {
+                    provinces.append(incoming)
+                }
+            }
+            await replaceProvinces(provinces)
+            applied += result.provinces.count
+        }
+
+        if !result.armies.isEmpty {
+            var armies = campaign.armies
+            armies.append(contentsOf: result.armies)
+            await replaceArmies(armies)
+            applied += result.armies.count
+        }
+
+        if !result.production.isEmpty {
+            var production = campaign.production
+            production.append(contentsOf: result.production)
+            await setProduction(production)
+            applied += result.production.count
+        }
+
+        if !result.intel.isEmpty {
+            for report in result.intel {
+                await addIntel(report)
+            }
+            applied += result.intel.count
+        }
+
+        if !result.research.isEmpty {
+            for entry in result.research {
+                await addResearch(entry)
+            }
+            applied += result.research.count
+        }
+
+        if !result.diplomacy.isEmpty {
+            for entry in result.diplomacy {
+                await addDiplomacy(entry)
+            }
+            applied += result.diplomacy.count
+        }
+
+        if !result.market.isEmpty {
+            for offer in result.market {
+                await addMarket(offer)
+            }
+            applied += result.market.count
+        }
+
+        return applied
     }
 }

@@ -303,6 +303,10 @@ struct OrderDetailView: View {
                 }
             }
 
+            if order.status == .approved || order.status == .completed {
+                outcomePanel(order)
+            }
+
             decisionButtons(order)
         }
         .sheet(isPresented: $showingModify) {
@@ -313,6 +317,45 @@ struct OrderDetailView: View {
         }
         .sheet(isPresented: $showingFailure) {
             FailureSheet(state: state, order: order)
+        }
+    }
+
+    // MARK: Outcome
+
+    /// Records whether the order achieved the benefit it promised.
+    ///
+    /// This is the Supreme Commander's own judgement, kept on the order. It
+    /// is not an observation: recording it changes no intelligence and never
+    /// touches the evidence behind the advice.
+    private func outcomePanel(_ order: Order) -> some View {
+        Panel(title: "Outcome", overline: "Supreme Commander", status: outcomeStatus(order.outcome)) {
+            Text("Record whether this order achieved the benefit it promised. This is your judgement, kept on the order — it is not an observation, and an order left without one counts neither way.")
+                .font(.system(size: 12))
+                .foregroundStyle(CommandTheme.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let outcome = order.outcome {
+                LabelledRow(label: "Recorded", value: outcome.rawValue)
+            }
+
+            VStack(spacing: 9) {
+                ForEach(OrderOutcome.allCases) { outcome in
+                    Button(outcome.rawValue) {
+                        Task { await state.recordOutcome(outcome, for: order.id) }
+                    }
+                    .buttonStyle(SecondaryButtonStyle(
+                        tint: outcome == order.outcome ? CommandTheme.brass : CommandTheme.brassDim
+                    ))
+                }
+            }
+        }
+    }
+
+    private func outcomeStatus(_ outcome: OrderOutcome?) -> OperationalStatus {
+        switch outcome {
+        case .achieved: return .sound
+        case .notAchieved: return .caution
+        case .unknown, nil: return .unknown
         }
     }
 

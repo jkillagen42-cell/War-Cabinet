@@ -9,7 +9,6 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>WarCabinet</AssemblyName>
     <RootNamespace>WarCabinet.App</RootNamespace>
-    <ApplicationIcon>Assets\warcabinet.ico</ApplicationIcon>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>

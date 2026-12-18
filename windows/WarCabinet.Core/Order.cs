@@ -159,6 +159,31 @@ public enum OrderStatus
     Expired,
 }
 
+/// <summary>Whether an order that was carried out achieved the benefit it promised.</summary>
+/// <remarks>
+/// This is the Supreme Commander's judgement, recorded on the order itself; it
+/// is never an observation and never evidence. Unknown is for a result that
+/// could not be told, and counts neither way in the ranking, as does an order
+/// with no outcome recorded. Mirrors OrderOutcome in Order.swift.
+/// </remarks>
+public enum OrderOutcome
+{
+    Achieved,
+    NotAchieved,
+    Unknown,
+}
+
+public static class OrderOutcomeInfo
+{
+    public static string Label(this OrderOutcome outcome) => outcome switch
+    {
+        OrderOutcome.Achieved => "Achieved",
+        OrderOutcome.NotAchieved => "Not Achieved",
+        OrderOutcome.Unknown => "Unknown",
+        _ => outcome.ToString(),
+    };
+}
+
 public static class OrderStatusInfo
 {
     /// <summary>The statuses shown as separate sections in the Order Centre.</summary>
@@ -281,6 +306,12 @@ public sealed class Order
     public DateTimeOffset? CompletedAt { get; set; }
 
     public string? FailureReason { get; set; }
+
+    /// <summary>
+    /// What the Supreme Commander recorded about whether the expected benefit
+    /// arrived. Null until recorded.
+    /// </summary>
+    public OrderOutcome? Outcome { get; set; }
 
     /// <summary>Whether this order can still be acted on.</summary>
     public bool IsExpired(DateTimeOffset? now = null) =>

@@ -344,6 +344,11 @@ struct CampaignReportsView: View {
                         Text("\(order.status.rawValue) · \(order.department.rawValue)")
                             .font(.commandMono(9))
                             .foregroundStyle(CommandTheme.inkTertiary)
+                        if let outcome = order.outcome {
+                            Text("Outcome: \(outcome.rawValue)")
+                                .font(.commandMono(9, weight: .semibold))
+                                .foregroundStyle(outcomeColor(outcome))
+                        }
                         if let note = order.commanderNote, !note.isEmpty {
                             Text("“\(note)”")
                                 .font(.system(size: 10))
@@ -374,6 +379,14 @@ struct CampaignReportsView: View {
         case .rejected, .failed: return CommandTheme.signalRed
         case .expired: return CommandTheme.inkTertiary
         default: return CommandTheme.brass
+        }
+    }
+
+    private func outcomeColor(_ outcome: OrderOutcome) -> Color {
+        switch outcome {
+        case .achieved: return CommandTheme.signalGreen
+        case .notAchieved: return CommandTheme.signalRed
+        case .unknown: return CommandTheme.inkTertiary
         }
     }
 

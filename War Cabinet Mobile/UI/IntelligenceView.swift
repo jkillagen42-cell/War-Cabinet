@@ -17,11 +17,20 @@ struct IntelligenceView: View {
             if let campaign, !campaign.armies.isEmpty {
                 armiesPanel(campaign)
             }
+            if let campaign, !campaign.market.isEmpty {
+                marketPanel(campaign)
+            }
             if let campaign, !campaign.intel.isEmpty {
                 intelPanel(campaign)
             }
             if let campaign, campaign.economy.provenance.isUsable {
                 economyPanel(campaign)
+            }
+            if let campaign, !campaign.research.isEmpty {
+                researchPanel(campaign)
+            }
+            if let campaign, !campaign.diplomacy.isEmpty {
+                diplomacyPanel(campaign)
             }
             actionsPanel
         }
@@ -67,7 +76,7 @@ struct IntelligenceView: View {
                 )
             }
 
-            if provinces == 0 && armies == 0 {
+            if provinces == 0 && armies == 0 && (campaign?.market.isEmpty ?? true) {
                 Text("Nothing on file. The cabinet can advise on your situation only once it knows what that situation is — collect screenshots, or enter the essentials by hand.")
                     .font(.system(size: 12))
                     .foregroundStyle(CommandTheme.inkTertiary)
@@ -81,30 +90,41 @@ struct IntelligenceView: View {
     private func provincesPanel(_ campaign: Campaign) -> some View {
         Panel(title: "Provinces", overline: "\(campaign.provinces.count) on file") {
             ForEach(campaign.provinces) { province in
-                HStack(alignment: .top, spacing: 9) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            Text(province.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(CommandTheme.ink)
-                            if province.isCapital {
-                                Image(systemName: "star.fill")
-                                    .font(.system(size: 8))
-                                    .foregroundStyle(CommandTheme.brass)
+                NavigationLink {
+                    ProvinceDossierView(state: state, provinceID: province.id)
+                } label: {
+                    HStack(alignment: .top, spacing: 9) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(province.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(CommandTheme.ink)
+                                if province.isCapital {
+                                    Image(systemName: "star.fill")
+                                        .font(.system(size: 8))
+                                        .foregroundStyle(CommandTheme.brass)
+                                }
+                                ProvenanceBadge(provenance: province.provenance)
                             }
-                            ProvenanceBadge(provenance: province.provenance)
+                            Text("\(province.terrain.displayName) · \(Int(province.morale))% morale\(province.produces.map { " · \($0.displayName)" } ?? "")")
+                                .font(.commandMono(10))
+                                .foregroundStyle(CommandTheme.inkTertiary)
                         }
-                        Text("\(province.terrain.displayName) · \(Int(province.morale))% morale\(province.produces.map { " · \($0.displayName)" } ?? "")")
-                            .font(.commandMono(10))
+                        Spacer(minLength: 0)
+                        Circle()
+                            .fill(moraleStatus(province.morale).color)
+                            .frame(width: 7, height: 7)
+                            .padding(.top, 5)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(CommandTheme.inkTertiary)
+                            .padding(.top, 3)
                     }
-                    Spacer(minLength: 0)
-                    Circle()
-                        .fill(moraleStatus(province.morale).color)
-                        .frame(width: 7, height: 7)
-                        .padding(.top, 5)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
                 }
-                .padding(.vertical, 3)
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(province.name), province dossier")
             }
 
             Button("Clear Province Records") {
@@ -220,6 +240,123 @@ struct IntelligenceView: View {
         if value >= 1_000_000 { return String(format: "%.1fM", value / 1_000_000) }
         if value >= 1_000 { return String(format: "%.1fk", value / 1_000) }
         return String(format: "%.0f", value)
+    }
+
+    private func researchPanel(_ campaign: Campaign) -> some View {
+        Panel(title: "Research Tree", overline: "\(campaign.research.count) entries on file") {
+            ForEach(campaign.research.sorted {
+                if $0.dayOfAvailability != $1.dayOfAvailability {
+                    return $0.dayOfAvailability < $1.dayOfAvailability
+                }
+                return $0.unit < $1.unit
+            }) { entry in
+                HStack(alignment: .top, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text("\(entry.unit) L\(entry.level)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(CommandTheme.ink)
+                            ProvenanceBadge(provenance: entry.provenance)
+                        }
+                        Text("Available day \(entry.dayOfAvailability) · \(costLine(entry.cost))")
+                            .font(.commandMono(10))
+                            .foregroundStyle(CommandTheme.inkTertiary)
+                    }
+                    Spacer(minLength: 0)
+                    Text("D\(entry.dayOfAvailability)")
+                        .font(.commandMono(11))
+                        .foregroundStyle(CommandTheme.brass)
+                        .padding(.top, 4)
+                }
+                .padding(.vertical, 3)
+            }
+
+            Button("Clear Research Records") {
+                Task { await state.setResearch([]) }
+            }
+            .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.signalRed))
+        }
+    }
+
+    private func diplomacyPanel(_ campaign: Campaign) -> some View {
+        Panel(title: "Diplomacy", overline: "\(campaign.diplomacy.count) nations on file") {
+            ForEach(campaign.diplomacy.sorted { $0.nation < $1.nation }) { entry in
+                HStack(spacing: 9) {
+                    Text(entry.nation)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(CommandTheme.ink)
+                    ProvenanceBadge(provenance: entry.provenance)
+                    Spacer(minLength: 0)
+                    Text(entry.relation.rawValue.uppercased())
+                        .font(.commandMono(10, weight: .semibold))
+                        .foregroundStyle(entry.relation.status.color)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(entry.relation.status.color.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                .padding(.vertical, 3)
+            }
+
+            Button("Clear Diplomacy Records") {
+                Task { await state.setDiplomacy([]) }
+            }
+            .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.signalRed))
+        }
+    }
+
+    private func costLine(_ cost: [ResourceType: Double]) -> String {
+        cost.sorted { $0.key.displayName < $1.key.displayName }
+            .map { "\($0.key.displayName) \(Int($0.value))" }
+            .joined(separator: ", ")
+    }
+
+    // MARK: Market
+
+    private func marketPanel(_ campaign: Campaign) -> some View {
+        let offers = campaign.market.sorted {
+            if $0.resource != $1.resource { return $0.resource.displayName < $1.resource.displayName }
+            return $0.direction.rawValue < $1.direction.rawValue
+        }
+
+        return Panel(
+            title: "Market",
+            overline: "\(offers.count) offer\(offers.count == 1 ? "" : "s") on file"
+        ) {
+            ForEach(offers) { offer in
+                HStack(alignment: .top, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text("\(offer.direction.rawValue) \(offer.resource.displayName)")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(CommandTheme.ink)
+                            ProvenanceBadge(provenance: offer.provenance)
+                        }
+                        Text("\(format(offer.quantity)) for \(format(offer.price))")
+                            .font(.commandMono(10))
+                            .foregroundStyle(CommandTheme.inkTertiary)
+                    }
+                    Spacer(minLength: 0)
+                    Text(offer.direction.rawValue.uppercased())
+                        .font(.commandMono(10, weight: .semibold))
+                        .foregroundStyle(marketStatus(offer.direction))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(marketStatus(offer.direction).opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                .padding(.vertical, 3)
+            }
+
+            Button("Clear Market Offers") {
+                Task { await state.setMarket([]) }
+            }
+            .buttonStyle(SecondaryButtonStyle(tint: CommandTheme.signalRed))
+        }
+    }
+
+    private func marketStatus(_ direction: MarketDirection) -> Color {
+        direction == .buy ? CommandTheme.signalGreen : CommandTheme.signalAmber
     }
 
     // MARK: Actions

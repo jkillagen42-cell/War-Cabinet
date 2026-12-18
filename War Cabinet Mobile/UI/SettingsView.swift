@@ -244,8 +244,8 @@ struct SettingsView: View {
         Panel(title: "What This Build Does Not Do", overline: "Honest limits", status: .caution) {
             LimitationLine("It cannot act in the game. Bytro's terms forbid automated access, and iOS does not let one app drive another.")
             LimitationLine("It has no official integration, because Call of War has no public API. Orders are carried out by you.")
-            LimitationLine("Live screen capture is not wired up in this build. Screenshot import is.")
-            LimitationLine("Panels it has not been taught to read — research, diplomacy, market — are recognised but not extracted.")
+            LimitationLine("Live screen capture is a ReplayKit broadcast: you start it from Control Centre (or the picker in Collection) and stop it from there or with the stop button. It ends itself at its timeout.")
+            LimitationLine("Panels it has not been taught to read — the market, for one — are recognised but not extracted.")
             LimitationLine("Non-Allies unit statistics are estimated from the published doctrine percentages, and marked as estimates everywhere they appear.")
         }
     }

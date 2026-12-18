@@ -177,6 +177,117 @@ public sealed class CollectionRecord
     public TimeSpan Duration => EndedAt - StartedAt;
 }
 
+/// <summary>One research entry read from the research tree panel.</summary>
+/// <remarks>
+/// Entries are recorded when the panel was actually read. An entry exists only
+/// when the unit, level, day of availability and cost were all legible;
+/// otherwise nothing is recorded and the extractor reports the missing figure.
+/// </remarks>
+public sealed class ResearchEntry
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Unit { get; set; } = "";
+    public int Level { get; set; }
+
+    /// <summary>The day of the round on which this level becomes available.</summary>
+    public int DayOfAvailability { get; set; }
+
+    public Dictionary<ResourceType, double> Cost { get; set; } = [];
+    public Provenance Provenance { get; set; } = Provenance.Observed;
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>A nation's relation to the player, as shown on the diplomacy list.</summary>
+public enum DiplomaticRelation
+{
+    War,
+    Peace,
+    RightOfWay,
+    SharedMap,
+    SharedIntelligence,
+    Coalition,
+    Alliance,
+    Unknown,
+}
+
+public static class DiplomaticRelationInfo
+{
+    public static string ToWire(this DiplomaticRelation relation) => relation switch
+    {
+        DiplomaticRelation.War => "War",
+        DiplomaticRelation.Peace => "Peace",
+        DiplomaticRelation.RightOfWay => "Right of Way",
+        DiplomaticRelation.SharedMap => "Shared Map",
+        DiplomaticRelation.SharedIntelligence => "Shared Intelligence",
+        DiplomaticRelation.Coalition => "Coalition",
+        DiplomaticRelation.Alliance => "Alliance",
+        DiplomaticRelation.Unknown => "Unknown",
+        _ => relation.ToString(),
+    };
+
+    /// <summary>How the Diplomacy department reads the relation.</summary>
+    public static OperationalStatus Status(this DiplomaticRelation relation) => relation switch
+    {
+        DiplomaticRelation.War => OperationalStatus.Critical,
+        DiplomaticRelation.Peace or DiplomaticRelation.RightOfWay
+            or DiplomaticRelation.SharedMap or DiplomaticRelation.SharedIntelligence =>
+            OperationalStatus.Caution,
+        DiplomaticRelation.Coalition or DiplomaticRelation.Alliance => OperationalStatus.Sound,
+        _ => OperationalStatus.Unknown,
+    };
+}
+
+/// <summary>One nation's relation to the player, read from the diplomacy list.</summary>
+public sealed class DiplomacyEntry
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Nation { get; set; } = "";
+    public DiplomaticRelation Relation { get; set; } = DiplomaticRelation.Unknown;
+    public Provenance Provenance { get; set; } = Provenance.Observed;
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>Whether a market offer is to buy or to sell the resource.</summary>
+public enum MarketDirection
+{
+    Buy,
+    Sell,
+}
+
+public static class MarketDirectionInfo
+{
+    public static string ToWire(this MarketDirection direction) => direction switch
+    {
+        MarketDirection.Buy => "Buy",
+        MarketDirection.Sell => "Sell",
+        _ => direction.ToString(),
+    };
+}
+
+/// <summary>One offer read from the stock market panel.</summary>
+/// <remarks>
+/// An offer is recorded only when the resource, the quantity, the price and the
+/// direction were all legible; otherwise nothing is recorded and the extractor
+/// reports which figure could not be read.
+/// </remarks>
+public sealed class MarketOffer
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+
+    /// <summary>The resource being traded.</summary>
+    public ResourceType Resource { get; set; } = ResourceType.Food;
+
+    /// <summary>How much of the resource the offer is for.</summary>
+    public double Quantity { get; set; }
+
+    /// <summary>What the offer costs, as the market screen showed it.</summary>
+    public double Price { get; set; }
+
+    public MarketDirection Direction { get; set; } = MarketDirection.Buy;
+    public Provenance Provenance { get; set; } = Provenance.Observed;
+    public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
 /// <summary>
 /// One game round. Separate rounds are separate campaigns, because the game
 /// itself keeps them apart and mixing their intelligence would be worse than
@@ -195,6 +306,15 @@ public sealed class Campaign
     public List<IntelReport> Intel { get; set; } = [];
     public EconomySnapshot Economy { get; set; } = EconomySnapshot.Unknown();
     public List<ProductionItem> Production { get; set; } = [];
+
+    /// <summary>Research entries read from the research tree panel.</summary>
+    public List<ResearchEntry> Research { get; set; } = [];
+
+    /// <summary>Nations' relations read from the diplomacy list.</summary>
+    public List<DiplomacyEntry> Diplomacy { get; set; } = [];
+
+    /// <summary>Offers read from the stock market panel.</summary>
+    public List<MarketOffer> Market { get; set; } = [];
 
     /// <summary>
     /// Standing orders from the Supreme Commander, which every general reads

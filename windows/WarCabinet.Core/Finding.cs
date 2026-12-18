@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace WarCabinet.Core;
 
 /// <summary>One thing a general noticed, before it becomes an order.</summary>
@@ -54,6 +56,19 @@ public static class StrategyRules
 
     /// <summary>Resource stock, in hours of income, below which a shortage is called.</summary>
     public const double ShortageHours = 6;
+
+    /// <summary>Resource stock, in hours of income, above which a surplus is called.</summary>
+    public const double SurplusHours = 24;
+
+    /// <summary>A figure in the compact form the game's screens use, as "1.2k".</summary>
+    public static string CompactFigure(double value)
+    {
+        if (value >= 1_000_000)
+            return (value / 1_000_000).ToString("0.0", CultureInfo.InvariantCulture) + "M";
+        if (value >= 1_000)
+            return (value / 1_000).ToString("0.0", CultureInfo.InvariantCulture) + "k";
+        return value.ToString("0", CultureInfo.InvariantCulture);
+    }
 
     /// <summary>How old intelligence may be before it stops counting as current.</summary>
     public static readonly TimeSpan IntelligenceFreshness = TimeSpan.FromHours(12);

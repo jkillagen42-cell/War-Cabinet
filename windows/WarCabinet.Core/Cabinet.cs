@@ -98,6 +98,9 @@ public static class Cabinet
 
         foreach (var province in campaign.Provinces) Tally(province.Provenance);
         foreach (var army in campaign.Armies) Tally(army.Provenance);
+        foreach (var entry in campaign.Research) Tally(entry.Provenance);
+        foreach (var entry in campaign.Diplomacy) Tally(entry.Provenance);
+        foreach (var offer in campaign.Market) Tally(offer.Provenance);
         Tally(campaign.Economy.Provenance);
 
         return new Briefing
@@ -283,10 +286,11 @@ public static class Cabinet
             drafted.Add(order);
         }
 
-        // Critical findings first, then the most confident.
-        return drafted
-            .OrderByDescending(order => order.Confidence)
-            .ToList();
+        // Critical findings first, then the most confident. The record of what
+        // the Supreme Commander has done with earlier orders reweights and
+        // reorders the proposals; nothing else about them changes.
+        var history = new DecisionHistory(existing);
+        return DecisionRanking.Rank(drafted, history);
     }
 }
 

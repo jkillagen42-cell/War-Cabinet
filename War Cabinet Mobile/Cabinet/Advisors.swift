@@ -51,6 +51,16 @@ enum StrategyRules {
     /// Resource stock, in hours of income, below which a shortage is called.
     static let shortageHours: Double = 6
 
+    /// Resource stock, in hours of income, above which a surplus is called.
+    static let surplusHours: Double = 24
+
+    /// A figure in the compact form the game's screens use, as "1.2k".
+    static func compactFigure(_ value: Double) -> String {
+        if value >= 1_000_000 { return String(format: "%.1fM", value / 1_000_000) }
+        if value >= 1_000 { return String(format: "%.1fk", value / 1_000) }
+        return String(format: "%.0f", value)
+    }
+
     /// How old intelligence may be before it stops counting as current.
     static let intelligenceFreshness: TimeInterval = 60 * 60 * 12
 
@@ -389,6 +399,80 @@ enum ProductionAdvisor {
             findings.append(shortage)
         }
 
+        // The market panel, when it has been read, turns a shortage into a
+        // purchase the player can actually make.
+        findings += marketBuying(campaign)
+
+        return findings
+    }
+
+    /// The resources the economy reads as short on the recorded figures.
+    private static func shortResources(_ campaign: Campaign) -> [ResourceType] {
+        let economy = campaign.economy
+        guard economy.provenance.isUsable, !economy.stock.isEmpty else { return [] }
+
+        var short: [ResourceType] = []
+        for resource in ResourceType.stockpiled {
+            guard let stock = economy.stock(resource),
+                  let income = economy.income(resource) else { continue }
+            if income <= 0 && stock < 1000 {
+                short.append(resource)
+                continue
+            }
+            guard let hours = StrategyRules.hoursRemaining(stock: stock, income: income) else { continue }
+            if hours < StrategyRules.shortageHours {
+                short.append(resource)
+            }
+        }
+        return short
+    }
+
+    /// Buying advice from the market panel, for resources the economy reads
+    /// as short.
+    ///
+    /// Only an offer that was actually read is named, and the cheapest per
+    /// unit is chosen. With no market offers the production advice is exactly
+    /// what it was before the market was read.
+    private static func marketBuying(_ campaign: Campaign) -> [Finding] {
+        let short = shortResources(campaign)
+        guard !short.isEmpty else { return [] }
+
+        var findings: [Finding] = []
+        for resource in short {
+            let offers = campaign.market.filter {
+                $0.resource == resource && $0.direction == .buy && $0.quantity > 0
+            }
+            guard let offer = offers.min(by: {
+                $0.price / $0.quantity < $1.price / $1.quantity
+            }) else { continue }
+
+            let quantity = StrategyRules.compactFigure(offer.quantity)
+            let price = StrategyRules.compactFigure(offer.price)
+            findings.append(Finding(
+                department: .production,
+                title: "Buy \(resource.displayName) on the market",
+                detail: "\(resource.displayName) is short at the recorded income. The market shows an offer to buy \(quantity) \(resource.displayName) for \(price) — the cheapest per unit on file.",
+                severity: .caution,
+                confidence: 0.8,
+                evidence: [offer.id],
+                proposal: Finding.OrderProposal(
+                    objective: "Buy \(resource.displayName) from the market offer at \(price).",
+                    dedupeKey: "market.buy.\(resource.rawValue)",
+                    affectedTargets: [resource.displayName],
+                    estimatedMinutes: 5,
+                    expectedBenefit: "Covers the shortfall from an offer that is actually listed.",
+                    risk: "The offer may be taken before you reach it. Check the price per unit against other offers before committing.",
+                    steps: [
+                        GuidedStep(instruction: "Open the stock market and select the offer for \(resource.displayName).",
+                                   location: "Market",
+                                   expectedResult: "The offer's quantity and price are shown for confirmation."),
+                        GuidedStep(instruction: "Buy the offer and confirm the stock bar rose.",
+                                   location: "Market",
+                                   expectedResult: "The resource bar shows the increased stock."),
+                    ]
+                )
+            ))
+        }
         return findings
     }
 
@@ -493,6 +577,77 @@ enum LogisticsAdvisor {
             ))
         }
 
+        // The market panel, when it has been read, turns a surplus into a
+        // sale the player can actually make.
+        findings += marketSelling(campaign)
+
+        return findings
+    }
+
+    /// The resources the economy reads as in surplus: stock above the
+    /// surplus hours of income, while income is positive.
+    private static func surplusResources(_ campaign: Campaign) -> [(resource: ResourceType, hours: Double)] {
+        let economy = campaign.economy
+        guard economy.provenance.isUsable, !economy.stock.isEmpty else { return [] }
+
+        var surplus: [(resource: ResourceType, hours: Double)] = []
+        for resource in ResourceType.stockpiled {
+            guard let stock = economy.stock(resource),
+                  let income = economy.income(resource), income > 0 else { continue }
+            let hours = stock / income
+            if hours >= StrategyRules.surplusHours {
+                surplus.append((resource, hours))
+            }
+        }
+        return surplus
+    }
+
+    /// Selling advice from the market panel, for resources sitting in
+    /// surplus.
+    ///
+    /// Only an offer that was actually read is named, and the best price per
+    /// unit is chosen. With no market offers the logistics advice is exactly
+    /// what it was before the market was read.
+    private static func marketSelling(_ campaign: Campaign) -> [Finding] {
+        let surplus = surplusResources(campaign)
+        guard !surplus.isEmpty else { return [] }
+
+        var findings: [Finding] = []
+        for (resource, hours) in surplus {
+            let offers = campaign.market.filter {
+                $0.resource == resource && $0.direction == .sell && $0.quantity > 0
+            }
+            guard let offer = offers.max(by: {
+                $0.price / $0.quantity < $1.price / $1.quantity
+            }) else { continue }
+
+            let quantity = StrategyRules.compactFigure(offer.quantity)
+            let price = StrategyRules.compactFigure(offer.price)
+            findings.append(Finding(
+                department: .logistics,
+                title: "Sell surplus \(resource.displayName) on the market",
+                detail: "\(resource.displayName) stock is at \(Int(hours)) hours of income, above the \(Int(StrategyRules.surplusHours))-hour surplus line. The market shows an offer to sell \(quantity) \(resource.displayName) for \(price) — the best price per unit on file.",
+                severity: .sound,
+                confidence: 0.7,
+                evidence: [offer.id],
+                proposal: Finding.OrderProposal(
+                    objective: "Sell surplus \(resource.displayName) into the market offer at \(price).",
+                    dedupeKey: "market.sell.\(resource.rawValue)",
+                    affectedTargets: [resource.displayName],
+                    estimatedMinutes: 5,
+                    expectedBenefit: "Turns stock above what production needs into money without slowing output.",
+                    risk: "Selling lowers the stock. Keep a reserve above the shortage line in case income falls.",
+                    steps: [
+                        GuidedStep(instruction: "Open the stock market and select the offer to sell \(resource.displayName).",
+                                   location: "Market",
+                                   expectedResult: "The offer's quantity and price are shown for confirmation."),
+                        GuidedStep(instruction: "Sell the offer and confirm the stock bar still holds a reserve.",
+                                   location: "Market",
+                                   expectedResult: "Money rises and the stock stays above the shortage line."),
+                    ]
+                )
+            ))
+        }
         return findings
     }
 }
@@ -582,6 +737,8 @@ enum ResearchAdvisor {
     static func findings(for campaign: Campaign) -> [Finding] {
         var findings: [Finding] = []
 
+        findings += observationFindings(for: campaign)
+
         guard !campaign.friendlyArmies.isEmpty else { return findings }
 
         // Find the lowest unit level in service. Modernising is almost always
@@ -649,6 +806,76 @@ enum ResearchAdvisor {
                 ]
             )
         ))
+
+        return findings
+    }
+
+    /// Advice from the research tree itself, when its entries have been read.
+    ///
+    /// The department advises from what the panel showed: the next level that
+    /// can be started now, with its day of availability and cost. An entry
+    /// whose day is still ahead is reported as upcoming, not as available.
+    /// Without entries on file this stays silent and falls back to the order of
+    /// battle.
+    private static func observationFindings(for campaign: Campaign) -> [Finding] {
+        let day = campaign.nation.dayOfGame
+        let entries = campaign.research.sorted {
+            if $0.dayOfAvailability != $1.dayOfAvailability {
+                return $0.dayOfAvailability < $1.dayOfAvailability
+            }
+            if $0.unit != $1.unit { return $0.unit < $1.unit }
+            return $0.level < $1.level
+        }
+        guard !entries.isEmpty else { return [] }
+
+        func costText(_ cost: [ResourceType: Double]) -> String {
+            cost.sorted { $0.key.displayName < $1.key.displayName }
+                .map { "\($0.key.displayName) \(Int($0.value))" }
+                .joined(separator: ", ")
+        }
+
+        var findings: [Finding] = []
+
+        if let next = entries.first(where: { $0.dayOfAvailability <= day }) {
+            findings.append(Finding(
+                department: .research,
+                title: "\(next.unit) level \(next.level) is available to research",
+                detail: "The research tree shows \(next.unit) at level \(next.level), available from day \(next.dayOfAvailability). Its cost is \(costText(next.cost)). Starting it fills one of your two research slots.",
+                severity: .caution,
+                confidence: 0.8,
+                evidence: [next.id],
+                proposal: Finding.OrderProposal(
+                    objective: "Start research on \(next.unit) level \(next.level).",
+                    dedupeKey: "research.observed.\(next.unit.lowercased()).\(next.level)",
+                    affectedTargets: [next.unit],
+                    estimatedMinutes: 5,
+                    expectedBenefit: "Puts a research slot to work on the next level of \(next.unit).",
+                    risk: "Research occupies one of only two slots. \(costText(next.cost)) is spent from stock before the level can be used.",
+                    steps: [
+                        GuidedStep(instruction: "Open the research panel and select the \(UnitCatalogue.shared.categoryOf(next.unit)?.rawValue ?? "matching") category.",
+                                   location: "Research panel",
+                                   expectedResult: "The research tree for that category is shown."),
+                        GuidedStep(instruction: "Select level \(next.level) of \(next.unit) and start it.",
+                                   location: "Research panel",
+                                   expectedResult: "A research timer appears in one of the two slots."),
+                    ]
+                )
+            ))
+        }
+
+        let upcoming = entries.filter { $0.dayOfAvailability > day }
+        if let first = upcoming.first {
+            let list = upcoming.prefix(3).map { "\($0.unit) level \($0.level) on day \($0.dayOfAvailability)" }.joined(separator: ", ")
+            findings.append(Finding(
+                department: .research,
+                title: "\(upcoming.count) research entr\(upcoming.count == 1 ? "y is" : "ies are") not yet available",
+                detail: "The research tree shows \(list). Nothing can be started for these until their day of availability, so no slot is being wasted on them yet.",
+                severity: .sound,
+                confidence: 0.8,
+                evidence: upcoming.prefix(3).map(\.id),
+                proposal: nil
+            ))
+        }
 
         return findings
     }
@@ -778,7 +1005,7 @@ enum DiplomacyAdvisor {
         // Diplomacy advice without knowledge of the diplomatic map would be
         // invented, so this stays quiet until something is recorded.
         let diplomaticIntel = campaign.intel.filter { $0.source == .espionageReport || $0.source == .sharedIntelligence }
-        guard !diplomaticIntel.isEmpty else {
+        guard !diplomaticIntel.isEmpty || !campaign.diplomacy.isEmpty else {
             return [Finding(
                 department: .diplomacy,
                 title: "No diplomatic picture on file",
@@ -805,15 +1032,71 @@ enum DiplomacyAdvisor {
             )]
         }
 
-        findings.append(Finding(
-            department: .diplomacy,
-            title: "\(diplomaticIntel.count) diplomatic report\(diplomaticIntel.count == 1 ? "" : "s") on file",
-            detail: "Treaties and relations from espionage and shared intelligence. Read these before accepting any offensive plan that assumes a quiet border.",
-            severity: .sound,
-            confidence: 0.8,
-            evidence: diplomaticIntel.map(\.id),
-            proposal: nil
-        ))
+        if !campaign.diplomacy.isEmpty {
+            findings += relationFindings(campaign.diplomacy)
+        }
+
+        if !diplomaticIntel.isEmpty {
+            findings.append(Finding(
+                department: .diplomacy,
+                title: "\(diplomaticIntel.count) diplomatic report\(diplomaticIntel.count == 1 ? "" : "s") on file",
+                detail: "Treaties and relations from espionage and shared intelligence. Read these before accepting any offensive plan that assumes a quiet border.",
+                severity: .sound,
+                confidence: 0.8,
+                evidence: diplomaticIntel.map(\.id),
+                proposal: nil
+            ))
+        }
+
+        return findings
+    }
+
+    /// Advice from the diplomacy list itself, when its nations have been read.
+    private static func relationFindings(_ relations: [DiplomacyEntry]) -> [Finding] {
+        var findings: [Finding] = []
+
+        let wars = relations.filter { $0.relation == .war }.sorted { $0.nation < $1.nation }
+        if !wars.isEmpty {
+            findings.append(Finding(
+                department: .diplomacy,
+                title: "At war with \(wars.map(\.nation).joined(separator: ", "))",
+                detail: "The diplomacy list shows \(wars.count == 1 ? "a war" : "wars") with \(wars.map(\.nation).joined(separator: ", ")). Check the front with each before assuming a quiet border.",
+                severity: .critical,
+                confidence: 0.9,
+                evidence: wars.map(\.id),
+                proposal: nil
+            ))
+        }
+
+        let allies = relations.filter { $0.relation == .coalition || $0.relation == .alliance }
+            .sorted { $0.nation < $1.nation }
+        if !allies.isEmpty {
+            findings.append(Finding(
+                department: .diplomacy,
+                title: "Aligned with \(allies.map(\.nation).joined(separator: ", "))",
+                detail: "The diplomacy list shows coalition or alliance with \(allies.map(\.nation).joined(separator: ", ")). Their wars are yours to weigh before you commit to a front.",
+                severity: .sound,
+                confidence: 0.9,
+                evidence: allies.map(\.id),
+                proposal: nil
+            ))
+        }
+
+        let others = relations.filter { $0.relation != .war && $0.relation != .coalition && $0.relation != .alliance }
+        if !others.isEmpty {
+            let list = others.sorted { $0.nation < $1.nation }
+                .map { "\($0.nation) (\($0.relation.rawValue))" }
+                .joined(separator: ", ")
+            findings.append(Finding(
+                department: .diplomacy,
+                title: "\(others.count) further relation\(others.count == 1 ? "" : "s") on file",
+                detail: "The diplomacy list also shows \(list).",
+                severity: .sound,
+                confidence: 0.9,
+                evidence: others.map(\.id),
+                proposal: nil
+            ))
+        }
 
         return findings
     }

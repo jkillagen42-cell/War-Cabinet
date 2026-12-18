@@ -389,8 +389,8 @@ struct CombatEngineTests {
 
 struct SimulationTests {
 
-    private func army(_ units: [(String, Int, Int)]) -> Army {
-        var army = Army(name: "T", doctrine: .allies, units: [])
+    private func army(_ units: [(String, Int, Int)], name: String = "T") -> Army {
+        var army = Army(name: name, doctrine: .allies, units: [])
         army.units = units.map { ArmyUnit(unit: $0.0, level: $0.1, count: $0.2) }
         return army
     }
@@ -480,6 +480,95 @@ struct SimulationTests {
             iterations: 60
         )
         #expect(ranked.first?.result.winProbability ?? 0 >= ranked.last?.result.winProbability ?? 0)
+    }
+
+    @Test func comparisonIsRerunnableFromTheSameSeed() {
+        let defender = army([("Infantry", 2, 10)])
+        let candidates = [army([("Militia", 1, 5)]), army([("Heavy Tank", 4, 20)])]
+
+        let first = CombatSimulator.compareCompositions(
+            candidates: candidates, defender: defender, stance: .mutual, iterations: 60, seed: 4242
+        )
+        let second = CombatSimulator.compareCompositions(
+            candidates: candidates, defender: defender, stance: .mutual, iterations: 60, seed: 4242
+        )
+
+        #expect(first.count == 2)
+        #expect(first.map(\.result.winProbability) == second.map(\.result.winProbability))
+        #expect(first.map(\.result.attackerLossLow) == second.map(\.result.attackerLossLow))
+        #expect(first.map(\.result.attackerLossHigh) == second.map(\.result.attackerLossHigh))
+        #expect(first.map(\.result.expectedAttackerSurvivors) == second.map(\.result.expectedAttackerSurvivors))
+        #expect(first.map(\.result.iterations) == second.map(\.result.iterations))
+    }
+
+    @Test func comparisonUsesTheDefaultSeedWhenNoneIsGiven() {
+        let defender = army([("Infantry", 2, 10)])
+        let candidate = army([("Heavy Tank", 4, 20)])
+
+        let defaulted = CombatSimulator.compareCompositions(
+            candidates: [candidate], defender: defender, stance: .mutual, iterations: 40
+        )
+        let explicit = CombatSimulator.compareCompositions(
+            candidates: [candidate], defender: defender, stance: .mutual, iterations: 40,
+            seed: CombatSimulator.comparisonSeed
+        )
+
+        #expect(CombatSimulator.comparisonSeed == 0x5EED)
+        #expect(defaulted.first?.result.winProbability == explicit.first?.result.winProbability)
+    }
+
+    @Test func comparisonRunsEveryCandidateAtTheSameBudget() {
+        let ranked = CombatSimulator.compareCompositions(
+            candidates: [army([("Militia", 1, 5)]), army([("Heavy Tank", 4, 20)])],
+            defender: army([("Infantry", 2, 10)]),
+            stance: .mutual,
+            iterations: 50
+        )
+        #expect(ranked.count == 2)
+        for entry in ranked {
+            #expect(entry.result.iterations == 50)
+        }
+    }
+
+    @Test func comparisonReportsLossBandAndSurvivorsForEach() {
+        let defender = army([("Infantry", 2, 10)])
+        let candidates = [army([("Militia", 1, 5)]), army([("Heavy Tank", 4, 20)])]
+
+        let ranked = CombatSimulator.compareCompositions(
+            candidates: candidates, defender: defender, stance: .mutual, iterations: 40
+        )
+        #expect(ranked.count == 2)
+        for entry in ranked {
+            #expect(entry.result.attackerLossLow <= entry.result.attackerLossHigh)
+            #expect(entry.result.expectedAttackerSurvivors >= 0)
+            #expect(entry.result.expectedAttackerSurvivors <= Double(entry.army.totalUnits))
+            #expect(entry.result.expectedDefenderSurvivors >= 0)
+            #expect(entry.result.expectedDefenderSurvivors <= Double(defender.totalUnits))
+            #expect(entry.result.winProbability >= 0 && entry.result.winProbability <= 1)
+        }
+    }
+
+    @Test func comparisonRanksTheStrongerCompositionFirst() {
+        let defender = army([("Infantry", 2, 10)])
+        let weak = army([("Militia", 1, 5)])
+        let strong = army([("Heavy Tank", 4, 20)])
+
+        let ranked = CombatSimulator.compareCompositions(
+            candidates: [weak, strong], defender: defender, stance: .mutual, iterations: 60
+        )
+        #expect(ranked.first?.army == strong)
+        #expect(ranked.first?.result.winProbability ?? 0 > ranked.last?.result.winProbability ?? 1)
+    }
+
+    @Test func comparisonKeepsTheGivenOrderOnATie() {
+        let defender = army([("Infantry", 2, 10)])
+        let first = army([("Heavy Tank", 4, 20)], name: "First")
+        let second = army([("Heavy Tank", 4, 20)], name: "Second")
+
+        let ranked = CombatSimulator.compareCompositions(
+            candidates: [first, second], defender: defender, stance: .mutual, iterations: 40
+        )
+        #expect(ranked.map(\.army.name) == ["First", "Second"])
     }
 }
 
@@ -724,6 +813,191 @@ struct ExtractionTests {
             doctrine: .allies
         )
         #expect(result.recordCount == 1)
+    }
+
+    // MARK: Research tree and diplomacy list
+
+    @Test func researchEntryRecordsUnitLevelDayAndCost() {
+        let result = PanelExtractor.extract(
+            from: text(["Infantry", "Level 3", "Day of availability 12", "f1200,o800"]),
+            panel: .researchTree,
+            doctrine: .allies
+        )
+        #expect(result.research.count == 1)
+        let entry = result.research.first
+        #expect(entry?.unit == "Infantry")
+        #expect(entry?.level == 3)
+        #expect(entry?.dayOfAvailability == 12)
+        #expect(entry?.cost[.food] == 1200)
+        #expect(entry?.cost[.oil] == 800)
+        #expect(entry?.provenance == .observed)
+        #expect(result.recordCount == 1)
+    }
+
+    @Test func researchEntriesSeparateAtTheNextUnitName() {
+        let result = PanelExtractor.extract(
+            from: text([
+                "Infantry", "Level 3", "Day of availability 12", "f1200",
+                "Light Tank", "Level 2", "Day of availability 8", "m900",
+            ]),
+            panel: .researchTree,
+            doctrine: .allies
+        )
+        #expect(result.research.count == 2)
+        #expect(result.research.contains { $0.unit == "Infantry" && $0.level == 3 && $0.dayOfAvailability == 12 && $0.cost[.food] == 1200 })
+        #expect(result.research.contains { $0.unit == "Light Tank" && $0.level == 2 && $0.dayOfAvailability == 8 && $0.cost[.metal] == 900 })
+    }
+
+    @Test func researchEntryWithoutADayIsNotGuessed() {
+        let result = PanelExtractor.extract(
+            from: text(["Infantry", "Level 3", "f1200,o800"]),
+            panel: .researchTree,
+            doctrine: .allies
+        )
+        #expect(result.research.isEmpty, "An entry without its day of availability must not be recorded")
+        #expect(result.unreadableFields.contains { $0.contains("Infantry") && $0.contains("day of availability") })
+    }
+
+    @Test func researchEntryWithoutACostIsNotGuessed() {
+        let result = PanelExtractor.extract(
+            from: text(["Infantry", "Level 3", "Day of availability 12"]),
+            panel: .researchTree,
+            doctrine: .allies
+        )
+        #expect(result.research.isEmpty, "An entry without its cost must not be recorded")
+        #expect(result.unreadableFields.contains { $0.contains("Infantry") && $0.contains("cost") })
+    }
+
+    @Test func researchTreeWithNoUnitRecordsNothingAndSaysWhy() {
+        let result = PanelExtractor.extract(
+            from: text(["Level 3", "Day of availability 12", "f1200,o800"]),
+            panel: .researchTree,
+            doctrine: .allies
+        )
+        #expect(result.research.isEmpty)
+        #expect(!result.unreadableFields.isEmpty)
+    }
+
+    @Test func diplomacyRecordsEachNationsRelation() {
+        let result = PanelExtractor.extract(
+            from: text(["Germany", "War", "France", "Coalition", "Italy", "Shared Intelligence"]),
+            panel: .diplomacy,
+            doctrine: .allies
+        )
+        #expect(result.diplomacy.count == 3)
+        #expect(result.diplomacy.contains { $0.nation == "Germany" && $0.relation == .war && $0.provenance == .observed })
+        #expect(result.diplomacy.contains { $0.nation == "France" && $0.relation == .coalition })
+        #expect(result.diplomacy.contains { $0.nation == "Italy" && $0.relation == .sharedIntelligence })
+        #expect(result.recordCount == 3)
+    }
+
+    @Test func diplomacyRelationWithoutANationIsReportedNotGuessed() {
+        let result = PanelExtractor.extract(
+            from: text(["War"]),
+            panel: .diplomacy,
+            doctrine: .allies
+        )
+        #expect(result.diplomacy.isEmpty, "A relation with no nation before it must not be recorded")
+        #expect(!result.unreadableFields.isEmpty)
+    }
+
+    @Test func diplomacyWithNoRelationsRecordsNothing() {
+        let result = PanelExtractor.extract(
+            from: text(["Germany", "France", "Italy"]),
+            panel: .diplomacy,
+            doctrine: .allies
+        )
+        #expect(result.diplomacy.isEmpty)
+        #expect(!result.unreadableFields.isEmpty)
+    }
+
+    // MARK: Market panel
+
+    @Test func marketOfferRecordsResourceQuantityPriceAndDirection() {
+        let result = PanelExtractor.extract(
+            from: text(["Food", "10,000", "1,200", "Buy"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.count == 1)
+        let offer = result.market.first
+        #expect(offer?.resource == .food)
+        #expect(offer?.quantity == 10_000)
+        #expect(offer?.price == 1_200)
+        #expect(offer?.direction == .buy)
+        #expect(offer?.provenance == .observed)
+        #expect(result.recordCount == 1)
+        #expect(result.unreadableFields.isEmpty)
+    }
+
+    @Test func marketOffersSeparateAtTheNextResourceName() {
+        let result = PanelExtractor.extract(
+            from: text([
+                "Food", "10,000", "1,200", "Buy",
+                "Metal", "5,000", "900", "Sell",
+            ]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.count == 2)
+        #expect(result.market.contains { $0.resource == .food && $0.quantity == 10_000 && $0.price == 1_200 && $0.direction == .buy })
+        #expect(result.market.contains { $0.resource == .metal && $0.quantity == 5_000 && $0.price == 900 && $0.direction == .sell })
+    }
+
+    @Test func marketOfferWithoutAPriceIsReportedNotGuessed() {
+        let result = PanelExtractor.extract(
+            from: text(["Food", "10,000", "Buy"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.isEmpty, "An offer without its price must not be recorded")
+        #expect(result.unreadableFields.contains { $0.contains("Food") && $0.contains("price") })
+    }
+
+    @Test func marketOfferWithoutADirectionIsReportedNotGuessed() {
+        let result = PanelExtractor.extract(
+            from: text(["Food", "10,000", "1,200"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.isEmpty, "An offer without its direction must not be recorded")
+        #expect(result.unreadableFields.contains { $0.contains("Food") && $0.contains("direction") })
+    }
+
+    @Test func marketOfferReadsLabelledFigures() {
+        let result = PanelExtractor.extract(
+            from: text(["Food", "Quantity 10,000", "Price 1,200", "Sell"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.count == 1)
+        #expect(result.market.first?.quantity == 10_000)
+        #expect(result.market.first?.price == 1_200)
+        #expect(result.market.first?.direction == .sell)
+    }
+
+    @Test func marketOfferReadsInlineRowWithMoney() {
+        let result = PanelExtractor.extract(
+            from: text(["Sell 10,000 Food for 1,200 Money"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.count == 1)
+        #expect(result.market.first?.resource == .food)
+        #expect(result.market.first?.quantity == 10_000)
+        #expect(result.market.first?.price == 1_200)
+        #expect(result.market.first?.direction == .sell)
+    }
+
+    @Test func marketWithNoOffersRecordsNothingAndSaysWhy() {
+        let result = PanelExtractor.extract(
+            from: text(["Market", "Offer", "Sell", "Buy", "Price"]),
+            panel: .market,
+            doctrine: .allies
+        )
+        #expect(result.market.isEmpty)
+        #expect(result.isEmpty)
+        #expect(!result.unreadableFields.isEmpty)
     }
 }
 
@@ -1133,6 +1407,41 @@ struct PersistenceTests {
         #expect(decoded.dedupeKey == "army.garrison.bavaria")
     }
 
+    @Test func orderOutcomeSurvivesJSON() throws {
+        var order = Order(
+            title: "Garrison Bavaria", department: .army, objective: "Move a garrison",
+            dedupeKey: "army.garrison.bavaria"
+        )
+        order.status = .completed
+        order.outcome = .achieved
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(order)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(Order.self, from: data)
+
+        #expect(decoded.status == .completed)
+        #expect(decoded.outcome == .achieved)
+    }
+
+    @Test func orderWithoutAnOutcomeWritesNoneAndStillDecodes() throws {
+        let order = Order(title: "T", department: .army, objective: "O", dedupeKey: "k")
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(order)
+        #expect(!String(decoding: data, as: UTF8.self).contains("outcome"),
+                "An order with no recorded outcome writes no outcome key")
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(Order.self, from: data)
+        #expect(decoded.outcome == nil)
+    }
+
     @Test func settingsRoundTrip() throws {
         var settings = AppSettings.default
         settings.emergencyStopEngaged = true
@@ -1287,5 +1596,990 @@ struct CollectionSessionTests {
         #expect(session.framesSkipped == 0)
         #expect(session.recordsCreated == 0)
         session.stop()
+    }
+}
+
+// MARK: - Research and diplomacy observations
+
+struct ObservationAdviceTests {
+
+    private func campaign(research: [ResearchEntry] = [], diplomacy: [DiplomacyEntry] = []) -> Campaign {
+        var campaign = Campaign(name: "Observed Round")
+        campaign.nation.dayOfGame = 10
+        campaign.research = research
+        campaign.diplomacy = diplomacy
+        return campaign
+    }
+
+    private func researchEntry(_ unit: String, _ level: Int, day: Int) -> ResearchEntry {
+        ResearchEntry(
+            unit: unit, level: level, dayOfAvailability: day,
+            cost: [.food: 1200], provenance: .observed, observedAt: Date()
+        )
+    }
+
+    private func diplomacyEntry(_ nation: String, _ relation: DiplomaticRelation) -> DiplomacyEntry {
+        DiplomacyEntry(nation: nation, relation: relation, provenance: .observed, observedAt: Date())
+    }
+
+    @Test func researchAdvisorUsesAnAvailableObservation() {
+        let result = ResearchAdvisor.findings(for: campaign(research: [researchEntry("Infantry", 3, day: 8)]))
+        let finding = result.first { $0.department == .research && $0.title.contains("available to research") }
+        #expect(finding != nil, "An available research entry should be advised")
+        #expect(finding?.severity == .caution)
+        #expect(finding?.evidence.count == 1)
+        #expect(finding?.proposal != nil)
+    }
+
+    @Test func researchAdvisorReportsAnUpcomingObservation() {
+        let result = ResearchAdvisor.findings(for: campaign(research: [researchEntry("Infantry", 3, day: 20)]))
+        let finding = result.first { $0.title.contains("not yet available") }
+        #expect(finding != nil, "A future entry should be reported as upcoming")
+        #expect(finding?.severity == .sound)
+        #expect(finding?.proposal == nil, "Nothing can be started yet")
+    }
+
+    @Test func researchAdvisorFallsBackWithoutObservations() {
+        var campaign = Campaign(name: "No Observations")
+        campaign.nation.dayOfGame = 10
+        #expect(ResearchAdvisor.findings(for: campaign).isEmpty)
+    }
+
+    @Test func diplomacyAdvisorReportsWarAsCritical() {
+        let result = DiplomacyAdvisor.findings(for: campaign(diplomacy: [diplomacyEntry("Germany", .war)]))
+        let finding = result.first { $0.title.contains("At war with Germany") }
+        #expect(finding != nil, "A war on the diplomacy list should be advised")
+        #expect(finding?.severity == .critical)
+        #expect(finding?.evidence.count == 1)
+    }
+
+    @Test func diplomacyAdvisorReportsAlliesAsSound() {
+        let result = DiplomacyAdvisor.findings(for: campaign(diplomacy: [
+            diplomacyEntry("France", .coalition), diplomacyEntry("Italy", .sharedIntelligence),
+        ]))
+        #expect(result.contains { $0.title.contains("Aligned with France") && $0.severity == .sound })
+        #expect(result.contains { $0.title.contains("further relation") && $0.severity == .sound })
+    }
+
+    @Test func diplomacyAdvisorKeepsTheOldFindingWithoutObservations() {
+        let result = DiplomacyAdvisor.findings(for: campaign())
+        #expect(result.count == 1)
+        #expect(result.first?.title == "No diplomatic picture on file")
+        #expect(result.first?.severity == .unknown)
+    }
+
+    @Test func cabinetCountsObservationProvenance() {
+        let briefing = Cabinet.convene(on: campaign(research: [researchEntry("Infantry", 3, day: 8)]))
+        #expect(briefing.evidenceQuality.observed > 0)
+    }
+
+    @Test func researchObservationSurvivesJSON() throws {
+        var campaign = Campaign(name: "Persist")
+        campaign.research = [researchEntry("Infantry", 3, day: 8)]
+        campaign.diplomacy = [diplomacyEntry("Germany", .war)]
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(campaign)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(Campaign.self, from: data)
+
+        #expect(decoded.research.count == 1)
+        #expect(decoded.research.first?.dayOfAvailability == 8)
+        #expect(decoded.diplomacy.count == 1)
+        #expect(decoded.diplomacy.first?.relation == .war)
+    }
+
+    @Test func olderCampaignWithoutObservationsStillDecodes() throws {
+        // A campaign file written before the research tree and diplomacy list
+        // were extracted has neither key; it must still open, with both empty.
+        let legacy = """
+        {"id":"11111111-1111-1111-1111-111111111111","name":"Legacy",
+         "nation":{"name":"X","doctrine":"Allies","dayOfGame":3,"victoryPoints":0,"provinceCount":0,"isPremium":false},
+         "createdAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T10:00:00Z",
+         "provinces":[],"armies":[],"intel":[],
+         "economy":{"stock":{},"hourlyIncome":{},"provenance":"unreadable","observedAt":"2026-01-01T10:00:00Z"},
+         "production":[],"objectives":[]}
+        """
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let campaign = try decoder.decode(Campaign.self, from: Data(legacy.utf8))
+        #expect(campaign.name == "Legacy")
+        #expect(campaign.research.isEmpty)
+        #expect(campaign.diplomacy.isEmpty)
+        #expect(campaign.market.isEmpty)
+    }
+}
+
+// MARK: - Market offers
+
+struct MarketAdviceTests {
+
+    private func campaign(stock: [ResourceType: Double],
+                          income: [ResourceType: Double],
+                          market: [MarketOffer]) -> Campaign {
+        var campaign = Campaign(name: "Market Round")
+        campaign.nation.dayOfGame = 10
+        campaign.economy = EconomySnapshot(
+            stock: stock, hourlyIncome: income, provenance: .observed, observedAt: Date()
+        )
+        campaign.market = market
+        return campaign
+    }
+
+    private func offer(_ resource: ResourceType, quantity: Double, price: Double,
+                       _ direction: MarketDirection) -> MarketOffer {
+        MarketOffer(
+            resource: resource, quantity: quantity, price: price,
+            direction: direction, provenance: .observed, observedAt: Date()
+        )
+    }
+
+    @Test func productionAdvisorAdvisesBuyingFromARealOffer() {
+        let campaign = campaign(
+            stock: [.food: 400, .metal: 9_000],
+            income: [.food: 100, .metal: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .buy)]
+        )
+        let findings = ProductionAdvisor.findings(for: campaign)
+        let finding = findings.first { $0.title.contains("Buy Food on the market") }
+        #expect(finding != nil, "A short resource on offer should be advised for purchase")
+        #expect(finding?.department == .production)
+        #expect(finding?.severity == .caution)
+        #expect(finding?.evidence.count == 1)
+        #expect(finding?.proposal?.dedupeKey == "market.buy.food")
+        #expect(finding?.detail.contains("10.0k") == true)
+        #expect(finding?.detail.contains("1.2k") == true)
+    }
+
+    @Test func productionAdvisorPicksTheCheapestBuyOfferPerUnit() {
+        let campaign = campaign(
+            stock: [.food: 400],
+            income: [.food: 100],
+            market: [
+                offer(.food, quantity: 10_000, price: 2_000, .buy),
+                offer(.food, quantity: 5_000, price: 500, .buy),
+            ]
+        )
+        let finding = ProductionAdvisor.findings(for: campaign)
+            .first { $0.title.contains("Buy Food on the market") }
+        #expect(finding?.detail.contains("5.0k") == true, "The cheapest per-unit offer should be named")
+        #expect(finding?.detail.contains("500") == true)
+    }
+
+    @Test func productionAdvisorKeepsItsFindingsWithoutMarketOffers() {
+        let withMarket = campaign(
+            stock: [.food: 400], income: [.food: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .buy)]
+        )
+        var withoutMarket = withMarket
+        withoutMarket.market = []
+        let before = ProductionAdvisor.findings(for: withoutMarket)
+        #expect(!before.contains { $0.title.contains("market") }, "No market offers means no buying advice")
+        #expect(ProductionAdvisor.findings(for: withMarket).count == before.count + 1)
+    }
+
+    @Test func productionAdvisorDoesNotBuyFromASellOffer() {
+        let campaign = campaign(
+            stock: [.food: 400], income: [.food: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .sell)]
+        )
+        #expect(!ProductionAdvisor.findings(for: campaign).contains { $0.title.contains("Buy Food on the market") })
+    }
+
+    @Test func logisticsAdvisorAdvisesSellingSurplusFromARealOffer() {
+        let campaign = campaign(
+            stock: [.food: 9_000, .metal: 400],
+            income: [.food: 100, .metal: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .sell)]
+        )
+        let findings = LogisticsAdvisor.findings(for: campaign)
+        let finding = findings.first { $0.title.contains("Sell surplus Food on the market") }
+        #expect(finding != nil, "A surplus resource on offer should be advised for sale")
+        #expect(finding?.department == .logistics)
+        #expect(finding?.severity == .sound)
+        #expect(finding?.evidence.count == 1)
+        #expect(finding?.proposal?.dedupeKey == "market.sell.food")
+        #expect(finding?.detail.contains("90 hours") == true)
+    }
+
+    @Test func logisticsAdvisorKeepsItsFindingsWithoutMarketOffers() {
+        let withMarket = campaign(
+            stock: [.food: 9_000], income: [.food: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .sell)]
+        )
+        var withoutMarket = withMarket
+        withoutMarket.market = []
+        let before = LogisticsAdvisor.findings(for: withoutMarket)
+        #expect(!before.contains { $0.title.contains("market") }, "No market offers means no selling advice")
+        #expect(LogisticsAdvisor.findings(for: withMarket).count == before.count + 1)
+    }
+
+    @Test func logisticsAdvisorDoesNotSellFromABuyOffer() {
+        let campaign = campaign(
+            stock: [.food: 9_000], income: [.food: 100],
+            market: [offer(.food, quantity: 10_000, price: 1_200, .buy)]
+        )
+        #expect(!LogisticsAdvisor.findings(for: campaign).contains { $0.title.contains("Sell surplus Food on the market") })
+    }
+
+    @Test func cabinetCountsMarketProvenance() {
+        var campaign = Campaign(name: "Market Round")
+        campaign.market = [offer(.food, quantity: 10_000, price: 1_200, .buy)]
+        let briefing = Cabinet.convene(on: campaign)
+        #expect(briefing.evidenceQuality.observed > 0)
+    }
+
+    @Test func marketOffersSurviveJSON() throws {
+        var campaign = Campaign(name: "Persist")
+        campaign.market = [offer(.oil, quantity: 2_500, price: 300, .sell)]
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(campaign)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(Campaign.self, from: data)
+
+        #expect(decoded.market.count == 1)
+        #expect(decoded.market.first?.resource == .oil)
+        #expect(decoded.market.first?.quantity == 2_500)
+        #expect(decoded.market.first?.price == 300)
+        #expect(decoded.market.first?.direction == .sell)
+    }
+}
+
+// MARK: - Live screen capture
+
+struct LiveCaptureTests {
+
+    private func record(_ record: LiveCaptureRecord) -> Data {
+        guard let data = LiveCaptureCoding.line(record) else {
+            Issue.record("A record should encode")
+            return Data()
+        }
+        return data
+    }
+
+    @Test func recordsRoundTripThroughTheContainerFormat() {
+        let line = LiveCaptureLine(t: "Food", x: 0.1, y: 0.8, w: 0.2, h: 0.05, c: 0.9)
+        let original = LiveCaptureRecord(kind: .frame, at: 1_700_000_000, lines: [line])
+
+        let decoded = LiveCaptureCoding.record(record(original))
+        #expect(decoded?.kind == .frame)
+        #expect(decoded?.lines?.count == 1)
+        #expect(decoded?.lines?.first?.t == "Food")
+        #expect(decoded?.lines?.first?.c == 0.9)
+        #expect(decoded?.lines?.first?.w == 0.2)
+    }
+
+    @Test func endedRecordCarriesItsReason() {
+        let original = LiveCaptureRecord(kind: .ended, at: 1_700_000_000, reason: "Stopped from Control Centre.")
+        let decoded = LiveCaptureCoding.record(record(original))
+        #expect(decoded?.kind == .ended)
+        #expect(decoded?.reason == "Stopped from Control Centre.")
+        #expect(decoded?.lines == nil)
+    }
+
+    @Test func recognisedTextKeepsTheReadBoundingBox() {
+        let line = LiveCaptureLine(t: "Food", x: 0.1, y: 0.8, w: 0.2, h: 0.05, c: 0.9)
+        let record = LiveCaptureRecord(kind: .frame, at: 0, lines: [line])
+        let text = record.recognisedText
+        #expect(text.count == 1)
+        #expect(text.first?.text == "Food")
+        #expect(text.first?.boundingBox.origin.x == 0.1)
+        #expect(text.first?.boundingBox.origin.y == 0.8)
+        #expect(text.first?.boundingBox.width == 0.2)
+        #expect(text.first?.confidence == 0.9)
+    }
+
+    @Test func hostReadsOnlyWhatWasAppendedAfterArming() throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let capture = ReplayKitCapture(container: container)
+        capture.arm(timeout: 60)
+
+        // The extension owns the records file: a broadcast clears it and
+        // appends from the top.
+        let url = try #require(LiveCaptureWire.recordsURL(in: container))
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+
+        var received: [[RecognisedText]] = []
+        capture.onFrame = { received.append($0.text) }
+
+        var data = record(LiveCaptureRecord(kind: .started, at: Date().timeIntervalSince1970, timeout: 60))
+        data.append(record(LiveCaptureRecord(
+            kind: .frame, at: Date().timeIntervalSince1970,
+            lines: [LiveCaptureLine(t: "Food", x: 0, y: 0.9, w: 0.1, h: 0.05, c: 0.9)]
+        )))
+        try data.write(to: url)
+
+        let records = capture.readNewRecords()
+        #expect(records.count == 2)
+        #expect(capture.isCapturing)
+        #expect(received.count == 1)
+        #expect(received.first?.first?.text == "Food")
+
+        // The same records are not read twice.
+        #expect(capture.readNewRecords().isEmpty)
+        #expect(received.count == 1)
+    }
+
+    @Test func stopRequestIsWrittenForTheExtension() throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let capture = ReplayKitCapture(container: container)
+        capture.arm(timeout: 60)
+
+        let url = try #require(LiveCaptureWire.recordsURL(in: container))
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        try record(LiveCaptureRecord(kind: .started, at: Date().timeIntervalSince1970, timeout: 60))
+            .write(to: url)
+        _ = capture.readNewRecords()
+        #expect(capture.isCapturing)
+
+        capture.stop()
+        let stopURL = try #require(LiveCaptureWire.stopRequestURL(in: container))
+        #expect(FileManager.default.fileExists(atPath: stopURL.path))
+    }
+
+    @Test func endedRecordEndsTheCapture() throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let capture = ReplayKitCapture(container: container)
+        capture.arm(timeout: 60)
+        let url = try #require(LiveCaptureWire.recordsURL(in: container))
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+
+        var endedReason: String?
+        capture.onEnded = { endedReason = $0 }
+
+        var data = record(LiveCaptureRecord(kind: .started, at: Date().timeIntervalSince1970, timeout: 60))
+        data.append(record(LiveCaptureRecord(kind: .ended, at: Date().timeIntervalSince1970, reason: "Live capture timed out after 60 seconds.")))
+        try data.write(to: url)
+
+        _ = capture.readNewRecords()
+        #expect(!capture.isCapturing)
+        #expect(endedReason == "Live capture timed out after 60 seconds.")
+    }
+
+    @Test func armTellsTheExtensionTheTimeout() throws {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let capture = ReplayKitCapture(container: container)
+        capture.arm(timeout: 300)
+
+        let url = try #require(LiveCaptureWire.armURL(in: container))
+        let arm = try JSONDecoder().decode(LiveCaptureArm.self, from: Data(contentsOf: url))
+        #expect(arm.timeoutSeconds == 300)
+    }
+}
+
+// MARK: - Ranking from decisions
+
+struct DecisionRankingTests {
+
+    private func decided(_ key: String,
+                         _ department: Department,
+                         _ status: OrderStatus,
+                         evidence: [UUID] = []) -> Order {
+        var order = Order(
+            title: "T-\(key)", department: department, objective: "Objective \(key)",
+            dedupeKey: key, evidence: evidence
+        )
+        order.status = status
+        return order
+    }
+
+    private func completed(_ key: String,
+                           _ department: Department,
+                           _ outcome: OrderOutcome?) -> Order {
+        var order = decided(key, department, .completed)
+        order.outcome = outcome
+        return order
+    }
+
+    private func briefing(_ proposals: [(key: String, department: Department, confidence: Double)]) -> Briefing {
+        let findings = proposals.map { proposal in
+            Finding(
+                department: proposal.department,
+                title: "T-\(proposal.key)",
+                detail: "Reasoning",
+                severity: .caution,
+                confidence: proposal.confidence,
+                evidence: [],
+                proposal: Finding.OrderProposal(
+                    objective: "Objective \(proposal.key)",
+                    dedupeKey: proposal.key
+                )
+            )
+        }
+        return Briefing(
+            campaignID: UUID(),
+            generatedAt: Date(),
+            findings: findings,
+            conflicts: [],
+            priorities: [],
+            nationalStatus: .caution,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 0, estimated: 0, unreadable: 0)
+        )
+    }
+
+    @Test func historyCountsOnlyTheDecidedOrders() {
+        let history = DecisionHistory(orders: [
+            decided("a", .army, .approved), decided("a", .army, .approved),
+            decided("b", .army, .rejected), decided("c", .air, .failed),
+            decided("d", .naval, .pending), decided("e", .naval, .completed),
+            decided("f", .naval, .expired),
+        ])
+        #expect(history.tally(forAction: "a") == DecisionHistory.Tally(approved: 2))
+        #expect(history.tally(forAction: "b") == DecisionHistory.Tally(rejected: 1))
+        #expect(history.tally(forAction: "d") == DecisionHistory.Tally())
+        #expect(history.tally(forAction: "e") == DecisionHistory.Tally(approved: 1))
+        #expect(history.tally(for: .army) == DecisionHistory.Tally(approved: 2, rejected: 1))
+        #expect(history.tally(for: .air) == DecisionHistory.Tally(rejected: 1))
+        #expect(history.tally(for: .naval) == DecisionHistory.Tally(approved: 1))
+    }
+
+    @Test func historyCountsRecordedOutcomesOnCompletedOrdersOnly() {
+        var approvedWithOutcome = decided("a", .army, .approved)
+        approvedWithOutcome.outcome = .achieved
+        let history = DecisionHistory(orders: [
+            completed("c", .army, .achieved),
+            completed("d", .army, .notAchieved),
+            completed("e", .air, .unknown),
+            completed("f", .air, nil),
+            approvedWithOutcome,
+        ])
+        #expect(history.outcomeTally(for: .army) == DecisionHistory.OutcomeTally(achieved: 1, missed: 1))
+        #expect(history.outcomeTally(for: .air) == DecisionHistory.OutcomeTally(),
+                "Unknown and unrecorded outcomes count neither way")
+        #expect(history.outcomeTally(for: .naval) == DecisionHistory.OutcomeTally())
+    }
+
+    @Test func achievedAdviceWeighsAboveMissedAdvice() {
+        let drafted = Cabinet.draftOrders(
+            from: briefing([("a", .army, 0.5), ("b", .air, 0.5), ("c", .naval, 0.5)]),
+            existing: [
+                completed("done", .army, .achieved),
+                completed("missed", .air, .notAchieved),
+                completed("plain", .naval, nil),
+            ],
+            settings: .default
+        )
+        let army = drafted.first { $0.department == .army }
+        let air = drafted.first { $0.department == .air }
+        let naval = drafted.first { $0.department == .naval }
+        #expect((army?.confidence ?? 0) > (naval?.confidence ?? 1), "Achieved advice outweighs unjudged advice")
+        #expect((naval?.confidence ?? 0) > (air?.confidence ?? 1), "Missed advice weighs below unjudged advice")
+    }
+
+    @Test func unknownOutcomeCountsNeitherWay() {
+        let withUnknown = Cabinet.draftOrders(
+            from: briefing([("a", .army, 0.5)]),
+            existing: [completed("x", .army, .unknown)],
+            settings: .default
+        )
+        let withNone = Cabinet.draftOrders(
+            from: briefing([("a", .army, 0.5)]),
+            existing: [completed("x", .army, nil)],
+            settings: .default
+        )
+        #expect(withUnknown.first?.confidence == withNone.first?.confidence)
+        #expect(withUnknown.first?.confidence == 0.6) // 0.5 + the department's 0.10; no outcome weighs
+    }
+
+    @Test func outcomeWeighsTheDepartmentWithoutTouchingTheProposal() {
+        let evidenceID = UUID()
+        let finding = Finding(
+            department: .army,
+            title: "T-k",
+            detail: "Reasoning",
+            severity: .caution,
+            confidence: 0.5,
+            evidence: [evidenceID],
+            proposal: Finding.OrderProposal(
+                objective: "Objective k",
+                dedupeKey: "k",
+                affectedTargets: ["Bavaria"],
+                estimatedMinutes: 30,
+                expectedBenefit: "Benefit",
+                risk: "Risk"
+            )
+        )
+        let briefing = Briefing(
+            campaignID: UUID(), generatedAt: Date(), findings: [finding],
+            conflicts: [], priorities: [], nationalStatus: .caution,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 1, estimated: 0, unreadable: 0)
+        )
+        let drafted = Cabinet.draftOrders(
+            from: briefing,
+            existing: [completed("done", .army, .achieved)],
+            settings: .default
+        )
+        let order = drafted.first
+        #expect(order?.dedupeKey == "k")
+        #expect(order?.objective == "Objective k")
+        #expect(order?.title == "T-k")
+        #expect(order?.reasoning == "Reasoning")
+        #expect(order?.evidence == [evidenceID])
+        #expect(order?.affectedTargets == ["Bavaria"])
+        #expect(order?.estimatedMinutes == 30)
+        #expect(order?.expectedBenefit == "Benefit")
+        #expect(order?.risk == "Risk")
+        #expect(order?.confidence == 0.7) // 0.5 + the department's 0.10 + its achieved outcome's 0.10
+    }
+
+    @Test func repeatedlyRejectedActionRanksBelowAnApprovedOne() {
+        let drafted = Cabinet.draftOrders(
+            from: briefing([("rejected", .army, 0.6), ("approved", .army, 0.6)]),
+            existing: [
+                decided("rejected", .army, .rejected), decided("rejected", .army, .rejected),
+                decided("approved", .army, .completed), decided("approved", .army, .completed),
+            ],
+            settings: .default
+        )
+        #expect(drafted.count == 2)
+        #expect(drafted.first?.dedupeKey == "approved")
+        #expect((drafted.first?.confidence ?? 0) > 0.6)
+        #expect((drafted.last?.confidence ?? 1) < 0.6)
+    }
+
+    @Test func failedOrdersCountAgainstTheirAdvice() {
+        let drafted = Cabinet.draftOrders(
+            from: briefing([("tripped", .army, 0.5), ("fresh", .army, 0.5)]),
+            existing: [decided("tripped", .army, .failed)],
+            settings: .default
+        )
+        #expect(drafted.first?.dedupeKey == "fresh")
+        #expect((drafted.last?.confidence ?? 1) < 0.5)
+    }
+
+    @Test func departmentWithAccurateAdviceOutweighsOneThatWasWrong() {
+        let drafted = Cabinet.draftOrders(
+            from: briefing([("a", .army, 0.5), ("b", .air, 0.5)]),
+            existing: [decided("x", .army, .approved), decided("y", .air, .failed)],
+            settings: .default
+        )
+        let army = drafted.first { $0.department == .army }
+        let air = drafted.first { $0.department == .air }
+        #expect((army?.confidence ?? 0) > 0.5)
+        #expect((air?.confidence ?? 0) < 0.5)
+        #expect((army?.confidence ?? 0) > (air?.confidence ?? 1))
+    }
+
+    @Test func rankingChangesNothingButConfidence() {
+        let evidenceID = UUID()
+        var finding = Finding(
+            department: .army,
+            title: "T-k",
+            detail: "Reasoning",
+            severity: .caution,
+            confidence: 0.5,
+            evidence: [evidenceID],
+            proposal: Finding.OrderProposal(
+                objective: "Objective k",
+                dedupeKey: "k",
+                affectedTargets: ["Bavaria"],
+                estimatedMinutes: 30,
+                expectedBenefit: "Benefit",
+                risk: "Risk"
+            )
+        )
+        finding.detail = "Reasoning"
+        let briefing = Briefing(
+            campaignID: UUID(), generatedAt: Date(), findings: [finding],
+            conflicts: [], priorities: [], nationalStatus: .caution,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 1, estimated: 0, unreadable: 0)
+        )
+        let drafted = Cabinet.draftOrders(
+            from: briefing,
+            existing: [decided("x", .army, .approved)],
+            settings: .default
+        )
+        let order = drafted.first
+        #expect(order?.dedupeKey == "k")
+        #expect(order?.objective == "Objective k")
+        #expect(order?.title == "T-k")
+        #expect(order?.reasoning == "Reasoning")
+        #expect(order?.evidence == [evidenceID])
+        #expect(order?.affectedTargets == ["Bavaria"])
+        #expect(order?.estimatedMinutes == 30)
+        #expect(order?.expectedBenefit == "Benefit")
+        #expect(order?.risk == "Risk")
+        #expect(order?.status == .pending)
+        #expect(order?.confidence == 0.6) // 0.5 + the department's 0.10; no record for this action
+    }
+
+    @Test func confidenceStaysWithinZeroAndOne() {
+        let history = DecisionHistory(orders: [
+            decided("a", .army, .approved), decided("a", .army, .approved),
+            decided("a", .army, .approved), decided("a", .army, .approved),
+        ])
+        #expect(DecisionRanking.confidence(1.0, forAction: "a", department: .army, history: history) == 1.0)
+        #expect(DecisionRanking.confidence(0.0, forAction: "z", department: .naval, history: history) == 0.0)
+    }
+
+    @Test func equalConfidenceKeepsTheCabinetsOwnOrder() {
+        let drafted = Cabinet.draftOrders(
+            from: briefing([("b", .army, 0.5), ("a", .army, 0.5)]),
+            existing: [],
+            settings: .default
+        )
+        #expect(drafted.map(\.dedupeKey) == ["b", "a"])
+    }
+
+    @Test func noDecisionsLeaveProposalsAsTheCabinetMadeThem() {
+        let drafting = Cabinet.draftOrders(
+            from: briefing([("a", .army, 0.4), ("b", .naval, 0.7)]),
+            existing: [],
+            settings: .default
+        )
+        #expect(drafting.map(\.dedupeKey) == ["b", "a"])
+        #expect(drafting.map(\.confidence) == [0.7, 0.4])
+    }
+}
+
+// MARK: - Share extension hand-in
+
+struct ShareInboxTests {
+
+    private func temporaryContainer() throws -> URL {
+        let container = FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-share-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        return container
+    }
+
+    @Test func roundIsPublishedForTheExtension() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let inbox = ShareInbox(container: container)
+        let id = UUID()
+        inbox.publish(round: id, name: "Europe 22", doctrine: .axis)
+
+        let url = try #require(ShareWire.activeURL(in: container))
+        let round = try JSONDecoder().decode(SharedRound.self, from: Data(contentsOf: url))
+        #expect(round.id == id)
+        #expect(round.name == "Europe 22")
+        #expect(round.doctrine == Doctrine.axis.rawValue)
+        #expect(round.asDoctrine == .axis)
+    }
+
+    @Test func clearingTheRoundRemovesTheHint() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let inbox = ShareInbox(container: container)
+        inbox.publish(round: UUID(), name: "Europe 22", doctrine: .allies)
+        inbox.clearActive()
+
+        let url = try #require(ShareWire.activeURL(in: container))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func pendingReadsWhatTheExtensionWrote() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        // What the extension writes: a folder per share, holding the images
+        // and the share's record.
+        let id = UUID()
+        let campaignID = UUID()
+        let folder = try #require(ShareWire.pendingURL(in: container))
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: folder.appendingPathComponent("image-1"))
+        try Data("second".utf8).write(to: folder.appendingPathComponent("image-2"))
+        let capture = SharedCapture(
+            id: id, campaignID: campaignID, campaignName: "Europe 22",
+            doctrine: Doctrine.allies.rawValue, addedAt: 1_700_000_000,
+            images: ["image-1", "image-2"]
+        )
+        try JSONEncoder().encode(capture).write(to: folder.appendingPathComponent("share.json"))
+
+        let inbox = ShareInbox(container: container)
+        let pending = inbox.pending()
+        #expect(pending.count == 1)
+        #expect(pending.first?.id == id)
+        #expect(pending.first?.campaignID == campaignID)
+        #expect(pending.first?.campaignName == "Europe 22")
+        #expect(pending.first?.images == ["image-1", "image-2"])
+        #expect(inbox.imageData(named: "image-1", in: capture) == Data("first".utf8))
+        #expect(inbox.imageData(named: "missing", in: capture) == nil)
+    }
+
+    @Test func removingACaptureClearsItFromTheInbox() throws {
+        let container = try temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: container) }
+
+        let id = UUID()
+        let folder = try #require(ShareWire.pendingURL(in: container))
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let capture = SharedCapture(
+            id: id, campaignID: UUID(), campaignName: "Europe 22",
+            doctrine: Doctrine.allies.rawValue, addedAt: 1_700_000_000,
+            images: ["image-1"]
+        )
+        try JSONEncoder().encode(capture).write(to: folder.appendingPathComponent("share.json"))
+
+        let inbox = ShareInbox(container: container)
+        #expect(inbox.pending().count == 1)
+        inbox.remove(id)
+        #expect(inbox.pending().isEmpty)
+        #expect(inbox.imageData(named: "image-1", in: capture) == nil)
+    }
+
+    @Test func pendingIsEmptyWithoutAnInbox() {
+        let inbox = ShareInbox(container: FileManager.default.temporaryDirectory
+            .appendingPathComponent("warcabinet-absent-\(UUID().uuidString)", isDirectory: true))
+        #expect(inbox.pending().isEmpty)
+        inbox.remove(UUID())
+        inbox.clearActive()
+    }
+}
+
+// MARK: - Campaign digest
+
+struct CampaignDigestTests {
+
+    private func order(_ key: String, _ department: Department, _ status: OrderStatus) -> Order {
+        var order = Order(
+            title: "T-\(key)", department: department, objective: "Objective \(key)", dedupeKey: key
+        )
+        order.status = status
+        return order
+    }
+
+    private func province(_ name: String, morale: Double, owned: Bool = true) -> ProvinceRecord {
+        ProvinceRecord(
+            name: name, isCapital: false, isUrban: false, morale: morale,
+            produces: nil, terrain: .plains, buildings: [], isOwned: owned,
+            provenance: .observed, observedAt: Date()
+        )
+    }
+
+    @Test func digestCountsDecisionsTaken() {
+        let digest = CampaignDigest.build(
+            campaign: Campaign(name: "Round"),
+            orders: [
+                order("a", .army, .approved), order("b", .army, .inProgress),
+                order("c", .air, .completed), order("d", .naval, .rejected),
+                order("e", .industry, .failed), order("f", .production, .pending),
+                order("g", .research, .expired), order("h", .logistics, .awaitingInformation),
+            ],
+            briefing: nil
+        )
+        #expect(digest.approved == 3)
+        #expect(digest.rejected == 1)
+        #expect(digest.failed == 1)
+    }
+
+    @Test func digestRanksDepartmentAccuracy() {
+        let digest = CampaignDigest.build(
+            campaign: Campaign(name: "Round"),
+            orders: [
+                order("a1", .army, .approved), order("a2", .army, .approved),
+                order("a3", .army, .rejected), order("b1", .air, .approved),
+                order("b2", .air, .rejected), order("c1", .naval, .failed),
+            ],
+            briefing: nil
+        )
+        #expect(digest.departments.map(\.department) == [.army, .air, .naval])
+        #expect(digest.departments.first?.approved == 2)
+        #expect(digest.departments.first?.total == 3)
+        #expect(abs((digest.departments.first?.accuracy ?? 0) - 2.0 / 3.0) < 1e-9)
+        #expect(digest.departments.first?.status == .caution)
+        #expect(digest.departments.last?.accuracy == 0)
+        #expect(digest.departments.last?.status == .critical)
+    }
+
+    @Test func digestListsOpenOrdersOnly() {
+        let digest = CampaignDigest.build(
+            campaign: Campaign(name: "Round"),
+            orders: [
+                order("p", .army, .pending), order("i", .army, .inProgress),
+                order("a", .air, .approved), order("w", .air, .awaitingInformation),
+                order("c", .naval, .completed), order("r", .naval, .rejected),
+                order("f", .industry, .failed), order("e", .industry, .expired),
+            ],
+            briefing: nil
+        )
+        #expect(digest.openOrders.map(\.dedupeKey) == ["p", "i", "a", "w"])
+    }
+
+    @Test func digestNamesProvincesNeedingAttention() {
+        var campaign = Campaign(name: "Round")
+        campaign.provinces = [
+            province("Hold", morale: 85),
+            province("Watch", morale: 55),
+            province("Crisis", morale: 30),
+            province("Enemy", morale: 10, owned: false),
+        ]
+        let digest = CampaignDigest.build(campaign: campaign, orders: [], briefing: nil)
+        #expect(digest.provincesNeedingAttention.map(\.name) == ["Crisis", "Watch"])
+    }
+
+    @Test func digestShowsTheLatestBriefingAndFreshness() {
+        let generatedAt = Date().addingTimeInterval(-600)
+        let collectionAt = Date().addingTimeInterval(-3600)
+        var campaign = Campaign(name: "Round")
+        campaign.lastCollection = CollectionRecord(
+            startedAt: collectionAt.addingTimeInterval(-60), endedAt: collectionAt,
+            framesRead: 3, framesUnreadable: 0, recordsCreated: 2, recordsUpdated: 0
+        )
+        let briefing = Briefing(
+            campaignID: campaign.id, generatedAt: generatedAt,
+            findings: [], conflicts: [], priorities: ["Army: Hold the line"],
+            nationalStatus: .sound,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 2, estimated: 0, unreadable: 0)
+        )
+        let digest = CampaignDigest.build(campaign: campaign, orders: [], briefing: briefing)
+        #expect(digest.briefing?.generatedAt == generatedAt)
+        #expect(digest.lastBriefing == generatedAt)
+        #expect(digest.lastCollection == collectionAt)
+    }
+
+    @Test func digestWithoutABriefingOrCollectionIsHonest() {
+        let digest = CampaignDigest.build(campaign: Campaign(name: "Round"), orders: [], briefing: nil)
+        #expect(digest.briefing == nil)
+        #expect(digest.lastBriefing == nil)
+        #expect(digest.lastCollection == nil)
+        #expect(digest.departments.isEmpty)
+        #expect(digest.provincesNeedingAttention.isEmpty)
+        #expect(digest.openOrders.isEmpty)
+    }
+}
+
+// MARK: - Province dossier
+
+struct ProvinceDossierTests {
+
+    private func province(name: String,
+                          morale: Double = 80,
+                          produces: ResourceType? = .food,
+                          buildings: [BuildingRecord] = [],
+                          observedAt: Date = Date()) -> ProvinceRecord {
+        ProvinceRecord(
+            name: name, isCapital: false, isUrban: true, morale: morale,
+            produces: produces, terrain: .plains, buildings: buildings, isOwned: true,
+            provenance: .observed, observedAt: observedAt
+        )
+    }
+
+    private func order(_ title: String, _ targets: [String] = [], _ status: OrderStatus = .pending) -> Order {
+        var order = Order(
+            title: title, department: .army, objective: "Objective \(title)",
+            dedupeKey: title, affectedTargets: targets
+        )
+        order.status = status
+        return order
+    }
+
+    @Test func dossierCarriesTheObservedFactsAndBuildings() {
+        let at = Date().addingTimeInterval(-120)
+        let target = province(name: "Bavaria", morale: 62, produces: .metal, buildings: [
+            BuildingRecord(name: "Industry", level: 2, maxLevel: 5),
+            BuildingRecord(name: "Fortification", level: 3, maxLevel: 5),
+        ], observedAt: at)
+        let dossier = ProvinceDossier.build(province: target, orders: [], briefing: nil)
+        #expect(dossier.province.name == "Bavaria")
+        #expect(dossier.province.morale == 62)
+        #expect(dossier.province.terrain == .plains)
+        #expect(dossier.province.produces == .metal)
+        #expect(dossier.province.provenance == .observed)
+        #expect(dossier.province.observedAt == at)
+        #expect(dossier.buildings.map(\.name) == ["Industry", "Fortification"])
+        #expect(dossier.buildings.map(\.level) == [2, 3])
+    }
+
+    @Test func dossierNamesOnlyOpenOrdersThatNameTheProvince() {
+        let target = province(name: "Bavaria")
+        let dossier = ProvinceDossier.build(
+            province: target,
+            orders: [
+                order("Garrison Bavaria", ["Bavaria"], .pending),
+                order("Industry upgrade", ["Bavaria"], .approved),
+                order("Research Infantry", [], .pending),
+                order("Garrison Bavaria again", ["Bavaria"], .completed),
+                order("Hold Saxony", ["Saxony"], .pending),
+                order("Reinforce the Bavaria line", [], .inProgress),
+            ],
+            briefing: nil
+        )
+        #expect(dossier.openOrders.map(\.title) == [
+            "Garrison Bavaria", "Industry upgrade", "Reinforce the Bavaria line",
+        ])
+    }
+
+    @Test func dossierNamesFindingsByEvidenceOrName() {
+        let target = province(name: "Bavaria")
+        let cited = Finding(
+            department: .industry,
+            title: "Industry at level 2",
+            detail: "A building in a province.",
+            severity: .caution,
+            confidence: 0.7,
+            evidence: [target.id]
+        )
+        let named = Finding(
+            department: .army,
+            title: "Capital Bavaria appears ungarrisoned",
+            detail: "No friendly army was recorded.",
+            severity: .caution,
+            confidence: 0.55,
+            evidence: []
+        )
+        let other = Finding(
+            department: .research,
+            title: "Infantry is still at level 2",
+            detail: "Research is available.",
+            severity: .caution,
+            confidence: 0.7,
+            evidence: []
+        )
+        let briefing = Briefing(
+            campaignID: UUID(), generatedAt: Date(), findings: [cited, named, other],
+            conflicts: [], priorities: [], nationalStatus: .caution,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 1, estimated: 0, unreadable: 0)
+        )
+        let dossier = ProvinceDossier.build(province: target, orders: [], briefing: briefing)
+        #expect(dossier.findings.count == 2)
+        #expect(dossier.findings.contains { $0.title.contains("Industry at level 2") })
+        #expect(dossier.findings.contains { $0.title.contains("ungarrisoned") })
+        #expect(dossier.briefingAt == briefing.generatedAt)
+    }
+
+    @Test func dossierWithoutABriefingOrFindingsIsHonest() {
+        let target = province(name: "Bavaria")
+        let withoutBriefing = ProvinceDossier.build(province: target, orders: [], briefing: nil)
+        #expect(withoutBriefing.briefingAt == nil)
+        #expect(withoutBriefing.findings.isEmpty)
+
+        let briefing = Briefing(
+            campaignID: UUID(), generatedAt: Date(), findings: [], conflicts: [], priorities: [],
+            nationalStatus: .sound,
+            evidenceQuality: Briefing.EvidenceQuality(observed: 0, estimated: 0, unreadable: 0)
+        )
+        let withEmptyBriefing = ProvinceDossier.build(province: target, orders: [], briefing: briefing)
+        #expect(withEmptyBriefing.briefingAt == briefing.generatedAt)
+        #expect(withEmptyBriefing.findings.isEmpty)
+        #expect(withEmptyBriefing.buildings.isEmpty)
+        #expect(withEmptyBriefing.openOrders.isEmpty)
     }
 }

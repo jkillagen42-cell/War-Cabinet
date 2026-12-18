@@ -3,6 +3,7 @@ import SwiftUI
 /// The app's root: either the first-launch onboarding or the command shell.
 struct RootView: View {
     @State private var state = CabinetState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -19,6 +20,16 @@ struct RootView: View {
         .task {
             if !state.isLoaded {
                 await state.load()
+            }
+            // A screenshot shared while the app was closed is imported as
+            // soon as the app opens.
+            await state.importPendingShares()
+        }
+        .onChange(of: scenePhase) {
+            // A screenshot shared while the app was in the background is
+            // imported when the app comes back to the front.
+            if scenePhase == .active {
+                Task { await state.importPendingShares() }
             }
         }
     }

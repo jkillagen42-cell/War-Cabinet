@@ -162,16 +162,24 @@ public static class CombatSimulator
     }
 
     /// <summary>
+    /// The seed every comparison uses. It is the same for every candidate, so
+    /// the ranks follow the compositions rather than the rolls, and the same
+    /// comparison can be re-run to reproduce every figure exactly.
+    /// </summary>
+    public const ulong ComparisonSeed = 0x5EED;
+
+    /// <summary>
     /// Compares several candidate army compositions against the same defender.
-    /// This is what the Army General uses to answer "what should I bring", rather
-    /// than only "will this win".
+    /// This is what the Army General uses to answer "what should I bring",
+    /// rather than only "will this win". Every candidate is simulated with the
+    /// same iterations and from the same seed, so a comparison can be audited.
     /// </summary>
     public static IReadOnlyList<(Army Army, SimulationResult Result)> CompareCompositions(
         IReadOnlyList<Army> candidates,
         Army defender,
         CombatStance stance,
         int iterations = 400,
-        ulong seed = 0x5EED,
+        ulong seed = ComparisonSeed,
         UnitCatalogue? catalogue = null)
     {
         catalogue ??= UnitCatalogueRegistry.Shared;
