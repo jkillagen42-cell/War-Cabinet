@@ -9,3 +9,9 @@ obj/
 publish/
 portable/
 *.user
+
+# Local deployment repository clone (the public war-cabinet-app repo)
+deployment/
+publish-desktop/
+portable-desktop/
+SHA256SUMS.txt

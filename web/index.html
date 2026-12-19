@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0D1310">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="War Cabinet">
+<meta name="description" content="Strategic command centre for Call of War: eleven general advisors, a persistent campaign database, a documented combat engine and an Order Centre where nothing moves until you approve it.">
+<title>War Cabinet</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="wordmark">WAR CABINET</div>
+    <div id="round-picker"></div>
+    <div id="top-actions"></div>
+  </header>
+  <main id="view" aria-live="polite"></main>
+  <nav id="tabbar" aria-label="Sections"></nav>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>War Cabinet needs JavaScript to run.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

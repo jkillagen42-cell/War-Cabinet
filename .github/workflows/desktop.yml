@@ -1,0 +1,123 @@
+name: Build Windows 11 desktop app
+
+# Builds, tests and packages the Windows 11 desktop shell for the shared web
+# app: a self-contained single-file exe (no runtime to install), a portable
+# zip and an Inno Setup installer with Start Menu and desktop shortcuts.
+# Verification runs first and gates the package; releases carry SHA-256
+# checksums alongside the installer and the portable edition.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version, e.g. 1.0.0"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Web engine verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check the shared unit catalogue is byte-identical
+        run: cmp shared/unit-catalogue.txt web/unit-catalogue.txt
+      - name: Run the web engine tests
+        run: node web/tests/run.mjs
+
+  desktop:
+    name: Windows 11 host, installer and portable
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Read the app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content web/version.json | ConvertFrom-Json).version
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Version $version"
+
+      - name: Publish the desktop host (self-contained, single file)
+        run: >
+          dotnet publish windows/WarCabinet.Desktop/WarCabinet.Desktop.csproj
+          -c Release -r win-x64 --self-contained true
+          -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=none -p:Version=${{ env.APP_VERSION }}
+          -o publish-desktop
+
+      - name: Assemble the portable edition
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path portable | Out-Null
+          Copy-Item publish-desktop/* portable/ -Recurse -Force
+          Copy-Item README.md portable/README.md
+          Compress-Archive -Path portable/* -DestinationPath "WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip" -Force
+          Write-Host "Portable contents:"
+          Get-ChildItem portable | Format-Table Name, Length
+
+      - name: Build the installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ env.APP_VERSION }}" "windows/WarCabinet.Desktop.Installer/WarCabinetDesktop.iss"
+
+      - name: Checksums and sizes
+        shell: pwsh
+        run: |
+          $installer = "windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe"
+          $portable = "WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip"
+          $lines = @()
+          foreach ($file in @($installer, $portable)) {
+            if (-not (Test-Path $file)) { throw "missing package: $file" }
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            $size = (Get-Item $file).Length
+            $name = Split-Path $file -Leaf
+            Write-Host "PACKAGE $name $size bytes sha256 $hash"
+            $lines += "$hash  $name"
+          }
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload the installer and portable edition
+        uses: actions/upload-artifact@v4
+        with:
+          name: WarCabinet-desktop-win11
+          path: |
+            windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe
+            WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}-desktop-win11
+          name: War Cabinet Desktop ${{ env.APP_VERSION }} (Windows 11)
+          body: |
+            Windows 11 desktop app for War Cabinet: the same web app as the GitHub Pages PWA, hosted by a native WebView2 window.
+
+            - `WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe` — per-user installer with a Start Menu entry and a desktop shortcut. Windows 11 already includes the WebView2 Runtime it uses, so no browser engine is bundled.
+            - `WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip` — portable edition; unzip and run `WarCabinetDesktop.exe`. Keep the `WebContent` folder beside it.
+            - `SHA256SUMS.txt` — SHA-256 checksums for both files.
+
+            The installer is unsigned, so Windows shows a SmartScreen notice on first run: choose "More info", then "Run anyway". The web app opens directly — no PowerShell, command prompt, server or .NET install is needed. Data stays in `%LOCALAPPDATA%\WarCabinet\Desktop`, with ten rotating backups in `Backups`. Uninstalling leaves the data and backups in place.
+
+            Verification (`node web/tests/run.mjs`), the publish and the packaging all passed in this run.
+          files: |
+            windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe
+            WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip
+            SHA256SUMS.txt
+          fail_on_unmatched_files: true

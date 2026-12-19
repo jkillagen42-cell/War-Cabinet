@@ -1,0 +1,1677 @@
+// War Cabinet web app
+//
+// The one interface shared by the installable PWA (GitHub Pages) and the
+// Windows 11 desktop shell. It is a plain ES module with no dependencies.
+// Campaign data lives in this browser's localStorage; nothing is sent anywhere.
+
+import * as engine from "./engine.js";
+import { native } from "./native.js";
+
+const STORE_KEY = "warCabinet.web.v1";
+const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
+const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
+
+let APP_VERSION = "1.0.0";
+let catalogue = new engine.UnitCatalogue();
+
+const TABS = [
+  { id: "command", label: "Command", glyph: "★" },
+  { id: "cabinet", label: "Cabinet", glyph: "♟" },
+  { id: "orders", label: "Orders", glyph: "☰" },
+  { id: "intel", label: "Intel", glyph: "◉" },
+  { id: "combat", label: "Combat", glyph: "⚔" },
+  { id: "digest", label: "Digest", glyph: "▤" },
+];
+
+const ui = {
+  tab: "command",
+  selectedDepartment: "Chief of Staff",
+  orderDetailId: null,
+  checkedSteps: new Set(),
+  dossierProvinceId: null,
+  pasteText: "",
+  pastePanel: "Auto",
+  pasteResult: null,
+  pasteSource: "",
+  combat: {
+    stance: "mutual",
+    iterations: 400,
+    seed: "24557",
+    attackerUnits: [],
+    defenderUnits: [],
+    defenderTerrain: "plains",
+    defenderCore: false,
+    fortification: 0,
+    candidates: [],
+    result: null,
+    comparison: null,
+  },
+  toastTimer: null,
+};
+
+let store = defaultStore();
+
+function defaultStore() {
+  return {
+    schema: 1,
+    activeCampaignId: null,
+    settings: { emergencyStopEngaged: false, orderExpiryMinutes: 480 },
+    campaigns: [],
+    orders: {},
+  };
+}
+
+// MARK: - DOM helper
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs ?? {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key.startsWith("on") && typeof value === "function") el.addEventListener(key.slice(2), value);
+    else if (key === "class") el.className = value;
+    else if (key === "text") el.textContent = value;
+    else if (key === "checked") el.checked = Boolean(value);
+    else if (key === "value") el.value = value;
+    else if (key === "selected") el.selected = Boolean(value);
+    else if (key === "disabled") el.disabled = Boolean(value);
+    else el.setAttribute(key, value === true ? "" : String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    el.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return el;
+}
+
+function selectFrom(options, value, onChange, attrs = {}) {
+  const select = h("select", { ...attrs, onchange: (event) => onChange(event.target.value) });
+  for (const option of options) {
+    const [optionValue, optionLabel] = Array.isArray(option) ? option : [option, option];
+    const node = h("option", { value: optionValue, text: optionLabel, selected: optionValue === value });
+    select.append(node);
+  }
+  return select;
+}
+
+// MARK: - Persistence
+
+function loadStore() {
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return defaultStore();
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.campaigns)) return defaultStore();
+    return {
+      schema: 1,
+      activeCampaignId: parsed.activeCampaignId ?? null,
+      settings: { ...defaultStore().settings, ...(parsed.settings ?? {}) },
+      campaigns: parsed.campaigns,
+      orders: parsed.orders ?? {},
+    };
+  } catch {
+    return defaultStore();
+  }
+}
+
+function saveStore() {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(store));
+  } catch (error) {
+    toast("Could not save: storage is full or blocked.");
+  }
+  if (native.hasNativeHost) native.dataChanged(JSON.stringify(store)).catch(() => {});
+}
+
+function persistAndRender() {
+  saveStore();
+  render();
+}
+
+function toast(message) {
+  const node = document.getElementById("toast");
+  if (!node) return;
+  node.textContent = message;
+  node.classList.add("show");
+  clearTimeout(ui.toastTimer);
+  ui.toastTimer = setTimeout(() => node.classList.remove("show"), 2600);
+}
+
+const activeCampaign = () => store.campaigns.find((campaign) => campaign.id === store.activeCampaignId) ?? null;
+const activeOrders = () => (activeCampaign() ? store.orders[activeCampaign().id] ?? [] : []);
+
+function setOrders(orders) {
+  const campaign = activeCampaign();
+  if (!campaign) return;
+  store.orders[campaign.id] = orders;
+}
+
+function newCampaign(name, doctrine) {
+  const now = new Date().toISOString();
+  const trimmed = String(name ?? "").trim();
+  return {
+    id: engine.newId(),
+    name: trimmed === "" ? "Untitled Round" : trimmed,
+    nation: {
+      name: "Unnamed Nation", doctrine, dayOfGame: 1, victoryPoints: 0,
+      provinceCount: 0, isPremium: false,
+    },
+    createdAt: now, updatedAt: now,
+    provinces: [], armies: [], intel: [], economy: null, production: [],
+    research: [], diplomacy: [], market: [], objectives: [], lastCollection: null,
+    briefing: null,
+  };
+}
+
+// MARK: - Lookups and shared views
+
+const STATUS_CLASS = {
+  sound: "sound", caution: "caution", critical: "critical", unknown: "unknown",
+};
+function statusBadge(status) {
+  return h("span", { class: `status ${STATUS_CLASS[status] ?? "unknown"}` },
+    h("span", { class: "dot" }), (status ?? "unknown").toUpperCase());
+}
+function severityPanelClass(severity) {
+  if (severity === "critical") return "panel tinted-critical";
+  if (severity === "caution") return "panel tinted-caution";
+  if (severity === "sound") return "panel tinted-sound";
+  return "panel";
+}
+function provenanceBadge(provenance) {
+  return h("span", { class: `badge ${provenance ?? "unreadable"}` }, (provenance ?? "unreadable").toUpperCase());
+}
+function statusOfOrder(status) {
+  if (status === "Pending") return "pending";
+  if (status === "Awaiting Information") return "awaiting";
+  if (status === "Approved") return "brass2";
+  if (status === "In Progress") return "inprogress";
+  if (status === "Completed") return "completed";
+  if (status === "Rejected") return "rejected";
+  if (status === "Failed") return "failed";
+  return "expired";
+}
+function panel(title, overline, attrs, ...children) {
+  const cls = attrs?.class ?? "panel";
+  const status = attrs?.status;
+  const head = (title || overline || status) ? h("div", { class: "panel-head" },
+    h("div", {}, overline ? h("div", { class: "overline", text: overline }) : null, title ? h("h2", { text: title }) : null),
+    status ? statusBadge(status) : null) : null;
+  return h("section", { class: cls }, head, ...children);
+}
+function figure(label, value, detail, status) {
+  return h("div", { class: "figure" },
+    h("div", { class: "label", text: label }),
+    h("div", { class: `value ${status ?? ""}`, text: String(value) }),
+    detail ? h("div", { class: "detail", text: detail }) : null);
+}
+function labelled(label, value) {
+  return h("div", { class: "labelled" }, h("div", { class: "label", text: label }), h("div", { class: "value", text: value }));
+}
+function divider() { return h("hr", { class: "divider" }); }
+function relativeTime(value) {
+  const ms = engine.toMs(value);
+  if (!Number.isFinite(ms)) return "unknown";
+  const seconds = Math.max(0, Math.trunc((Date.now() - ms) / 1000));
+  if (seconds < 60) return "just now";
+  if (seconds < 3600) return `${Math.trunc(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.trunc(seconds / 3600)}h ago`;
+  return `${Math.trunc(seconds / 86400)}d ago`;
+}
+function formatDate(value) {
+  const ms = engine.toMs(value);
+  if (!Number.isFinite(ms)) return "—";
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+function emptyState(glyph, title, detail) {
+  return h("div", { class: "empty-state" }, h("div", { class: "big", text: glyph }),
+    h("div", { class: "title", text: title }), h("div", { class: "small secondary", text: detail }));
+}
+function moraleStatus(morale) {
+  if (morale < engine.StrategyRules.criticalMorale) return "critical";
+  if (morale < engine.StrategyRules.watchMorale) return "caution";
+  return "sound";
+}
+
+// MARK: - Shell (top bar and tabs)
+
+function renderShell() {
+  const picker = document.getElementById("round-picker");
+  picker.replaceChildren();
+  if (store.campaigns.length > 0) {
+    const select = selectFrom(
+      store.campaigns.map((campaign) => [campaign.id, `${campaign.name} · Day ${campaign.nation.dayOfGame}`]),
+      store.activeCampaignId,
+      (value) => { store.activeCampaignId = value; ui.orderDetailId = null; ui.dossierProvinceId = null; persistAndRender(); },
+      { "aria-label": "Active round" },
+    );
+    picker.append(select);
+  } else {
+    picker.append(h("div", { class: "small secondary", text: "No round yet" }));
+  }
+
+  const actions = document.getElementById("top-actions");
+  actions.replaceChildren();
+  actions.append(
+    h("button", { class: "icon-button", title: "Digest", "aria-label": "Campaign digest", onclick: () => go("digest") }, "▤"),
+    h("button", { class: "icon-button", title: "Settings", "aria-label": "Settings", onclick: () => go("settings") }, "⚙"),
+  );
+
+  const tabbar = document.getElementById("tabbar");
+  tabbar.replaceChildren();
+  const pending = activeOrders().filter((order) => order.status === "Pending").length;
+  for (const tab of TABS) {
+    tabbar.append(h("button", {
+      class: ui.tab === tab.id ? "active" : "", "aria-label": tab.label,
+      onclick: () => go(tab.id),
+    }, h("span", { class: "glyph", text: tab.glyph }),
+      h("span", {}, tab.label, tab.id === "orders" && pending > 0 ? h("span", { class: "dot" }) : null)));
+  }
+}
+
+function go(tab) {
+  ui.tab = tab;
+  if (tab !== "orders") ui.orderDetailId = null;
+  if (tab !== "intel") ui.dossierProvinceId = null;
+  render();
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  renderShell();
+  const view = document.getElementById("view");
+  view.replaceChildren();
+  if (!store.campaigns.length) {
+    view.append(onboardingView());
+    return;
+  }
+  if (!activeCampaign()) store.activeCampaignId = store.campaigns[0].id;
+  const renderers = {
+    command: commandView, cabinet: cabinetView, orders: ordersView,
+    intel: intelView, combat: combatView, digest: digestView, settings: settingsView,
+  };
+  view.append((renderers[ui.tab] ?? commandView)());
+}
+
+// MARK: - Onboarding and new rounds
+
+function onboardingView() {
+  return h("div", { class: "panel" },
+    h("div", { class: "overline", text: "Opening" }),
+    h("h2", { text: "War Cabinet" }),
+    h("p", { class: "small secondary", text: "A strategic command centre for Call of War. It reads what you show it, advises, and hands you a checklist — it never acts in the game on its own." }),
+    newRoundForm());
+}
+
+function newRoundForm() {
+  const nameInput = h("input", { type: "text", placeholder: "e.g. Europe 22, round 4", "aria-label": "Round name" });
+  let doctrine = "Allies";
+  const doctrineSelect = selectFrom(engine.DOCTRINES, doctrine, (value) => { doctrine = value; });
+  return h("div", { class: "panel" },
+    h("div", { class: "overline", text: "New round" }),
+    h("label", { class: "field" }, "Round name", nameInput),
+    h("label", { class: "field" }, "Doctrine", doctrineSelect),
+    h("button", {
+      class: "primary", onclick: () => {
+        const campaign = newCampaign(nameInput.value, doctrine);
+        store.campaigns.unshift(campaign);
+        store.orders[campaign.id] = [];
+        store.activeCampaignId = campaign.id;
+        saveStore();
+        ui.tab = "command";
+        render();
+        toast(`Opened ${campaign.name}`);
+      },
+    }, "Open Round"));
+}
+
+// MARK: - Command
+
+function commandView() {
+  const campaign = activeCampaign();
+  const orders = activeOrders();
+  const briefing = campaign.briefing;
+  const provinces = campaign.provinces.filter((province) => province.isOwned);
+  const friendly = campaign.armies.filter((army) => army.isFriendly);
+  const units = friendly.reduce((sum, army) => sum + army.units.reduce((total, unit) => total + unit.count, 0), 0);
+  const morale = provinces.length ? provinces.reduce((sum, province) => sum + province.morale, 0) / provinces.length : null;
+  const critical = provinces.filter((province) => province.morale < engine.StrategyRules.criticalMorale);
+
+  const fragment = document.createDocumentFragment();
+
+  fragment.append(panel("National Status", `Day ${campaign.nation.dayOfGame}`, {
+    status: briefing?.nationalStatus ?? "unknown",
+  },
+    h("div", { class: "figures" },
+      figure("Provinces", provinces.length > 0 ? provinces.length : "—", provinces.length > 0 ? "held" : null),
+      figure("Units", units > 0 ? units : "—", units > 0 ? "in the field" : null),
+      figure("Morale", morale !== null ? `${Math.trunc(morale)}%` : "—", null, morale !== null ? moraleStatus(morale) : null),
+      figure("Victory", campaign.nation.victoryPoints, "VP"),
+    ),
+    critical.length > 0 ? divider() : null,
+    critical.length > 0 ? h("div", { class: "small", style: "color:var(--signal-red)" },
+      `⚠ ${critical.length} province${critical.length === 1 ? "" : "s"} below ${Math.trunc(engine.StrategyRules.criticalMorale)}% morale: ${critical.slice(0, 3).map((province) => province.name).join(", ")}`) : null,
+    provinces.length === 0 && campaign.armies.length === 0 ? divider() : null,
+    provinces.length === 0 && campaign.armies.length === 0
+      ? h("div", { class: "small muted", text: "No observations yet. Add them under Intel — type them in, or paste text copied from a game screenshot with iOS Live Text." })
+      : null,
+  ));
+
+  fragment.append(panel("Cabinet", `${engine.DEPARTMENTS.length} departments`, {},
+    h("button", { class: "primary", onclick: () => conveneCabinet() }, "Convene the Cabinet"),
+    h("div", { class: "tiny", text: store.settings.emergencyStopEngaged
+      ? "Emergency stop is engaged. The cabinet will advise but propose no orders."
+      : "The cabinet reads your campaign and submits orders. It cannot move a unit or spend a resource." }),
+  ));
+
+  if (briefing) {
+    fragment.append(panel("Chief of Staff", "Latest briefing", { status: briefing.nationalStatus },
+      briefing.priorities.length === 0
+        ? h("div", { class: "small secondary", text: "Nothing to report." })
+        : briefing.priorities.slice(0, 5).map((line, index) => h("div", { class: "row" },
+          h("div", { class: "mono small", style: "color:var(--brass-dim);width:18px", text: `${index + 1}.` }),
+          h("div", { class: "grow small", text: line }))),
+      briefing.conflicts.length > 0 ? divider() : null,
+      briefing.conflicts.length > 0 ? h("div", { class: "small", style: "color:var(--signal-amber)" },
+        `⚠ ${briefing.conflicts.length} departmental conflict${briefing.conflicts.length === 1 ? "" : "s"} resolved in the cabinet meeting.`) : null,
+      divider(),
+      h("div", { class: "row" },
+        h("div", { class: "tiny", text: briefing.evidenceQuality.summary }),
+        h("div", { class: "tiny", text: relativeTime(briefing.generatedAt) })),
+    ));
+  }
+
+  // Objectives
+  fragment.append(objectivesPanel(campaign));
+
+  // Reports
+  fragment.append(h("h3", { class: "section-heading", text: "Reports" }),
+    h("div", { class: "row-buttons" },
+      h("button", { onclick: () => go("digest") }, "Campaign digest"),
+      h("button", { onclick: () => go("orders") }, "Order Centre"),
+      h("button", { onclick: () => go("intel") }, "Intelligence"),
+      h("button", { onclick: () => go("settings") }, "Settings & backups"),
+    ));
+
+  if (!isStandalone() && !native.hasNativeHost) {
+    fragment.append(h("div", { class: "install-tip" },
+      "Install on iPhone: tap Share → Add to Home Screen in Safari. ",
+      "Or install the Windows 11 desktop app from ",
+      h("a", { href: RELEASES_URL, target: "_blank", rel: "noreferrer", style: "color:var(--brass)", text: "GitHub Releases" }),
+      "."));
+  }
+  return fragment;
+}
+
+function isStandalone() {
+  return window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+}
+
+function objectivesPanel(campaign) {
+  const input = h("input", { type: "text", placeholder: "e.g. Hold the Rhine line until day 30", "aria-label": "New objective" });
+  const rows = campaign.objectives.map((objective, index) => h("div", { class: "row" },
+    h("div", { class: "grow small", text: objective }),
+    h("button", {
+      class: "link", "aria-label": "Remove objective", onclick: () => {
+        campaign.objectives.splice(index, 1);
+        persistAndRender();
+      },
+    }, "✕")));
+  return panel("Standing Objectives", "Supreme Commander", {},
+    h("div", { class: "small secondary", text: "Every department reads these before it advises. Without one, they optimise against each other." }),
+    rows.length ? rows : h("div", { class: "small muted", text: "None declared." }),
+    h("div", { class: "form-row" }, input,
+      h("button", {
+        class: "brass", onclick: () => {
+          const trimmed = input.value.trim();
+          if (!trimmed) return;
+          campaign.objectives.push(trimmed);
+          persistAndRender();
+        },
+      }, "Add")),
+  );
+}
+
+function conveneCabinet() {
+  const campaign = activeCampaign();
+  if (!campaign) return;
+  const briefing = engine.Cabinet.convene(campaign, Date.now(), catalogue);
+  campaign.briefing = briefing;
+  const drafted = engine.Cabinet.draftOrders(briefing, activeOrders(), store.settings, Date.now());
+  if (drafted.length > 0) setOrders([...drafted, ...activeOrders()]);
+  campaign.updatedAt = new Date().toISOString();
+  persistAndRender();
+  toast(store.settings.emergencyStopEngaged
+    ? "Cabinet met. Emergency stop is engaged — no orders drafted."
+    : `Cabinet met: ${briefing.findings.filter((finding) => finding.severity !== "sound").length} findings, ${drafted.length} new orders.`);
+}
+
+
+
+// MARK: - Cabinet
+
+function cabinetView() {
+  const campaign = activeCampaign();
+  const briefing = campaign.briefing;
+  const fragment = document.createDocumentFragment();
+  if (!briefing) {
+    fragment.append(emptyState("♟", "The cabinet has not met",
+      "Convene the cabinet to have all eleven departments read your campaign and submit findings."));
+    fragment.append(panel(null, null, {}, h("button", { class: "primary", onclick: conveneCabinet }, "Convene the Cabinet")));
+    return fragment;
+  }
+
+  const strip = h("div", { class: "pill-row" });
+  for (const department of engine.DEPARTMENTS) {
+    strip.append(h("button", {
+      class: `tab ${ui.selectedDepartment === department ? "active" : ""}`,
+      onclick: () => { ui.selectedDepartment = department; render(); },
+    }, engine.DEPARTMENT_SHORT[department] ?? department));
+  }
+  fragment.append(strip);
+
+  if (ui.selectedDepartment === "Chief of Staff") {
+    fragment.append(panel("Chief of Staff", "Briefing", { status: briefing.nationalStatus },
+      h("div", { class: "small secondary", text: `Coordinating ${engine.DEPARTMENTS.length - 1} departments. ${briefing.findings.length} findings on file, ${briefing.findings.filter((finding) => finding.severity !== "sound").length} requiring attention.` }),
+      briefing.priorities.length ? divider() : null,
+      briefing.priorities.length ? h("h3", { class: "section-heading", text: "Priority" }) : null,
+      briefing.priorities.map((line, index) => h("div", { class: "row" },
+        h("div", { class: "mono small", style: "color:var(--brass);width:16px", text: String(index + 1) }),
+        h("div", { class: "grow small", text: line }))),
+    ));
+    if (briefing.conflicts.length === 0) {
+      fragment.append(panel("Cabinet Discipline", "No conflicts", {},
+        h("div", { class: "small secondary", text: "No two departments are proposing incompatible courses of action." })));
+    } else {
+      for (const conflict of briefing.conflicts) {
+        fragment.append(panel(conflict.title, "Conflict", { status: "caution" },
+          h("div", { class: "small secondary", text: conflict.detail }),
+          h("div", { class: "pill-row" }, conflict.departments.map((department) => h("span", { class: "badge unknown", text: department }))),
+          divider(),
+          h("div", { class: "small", text: conflict.resolution }),
+        ));
+      }
+    }
+    const quality = briefing.evidenceQuality;
+    fragment.append(panel("Evidence on File", "Provenance", {},
+      h("div", { class: "figures" },
+        figure("Observed", quality.observed, null, quality.observed > 0 ? "sound" : null),
+        figure("Estimated", quality.estimated, null, quality.estimated > 0 ? "caution" : null),
+        figure("Unreadable", quality.unreadable, null, quality.unreadable > 0 ? "critical" : null),
+      ),
+      h("div", { class: "tiny", text: "Observed figures came from your screen or an in-game report. Estimated figures are doctrine-adjusted from the published Allies tables. Unreadable panels are recorded as unreadable and never filled in." }),
+    ));
+  } else {
+    const department = ui.selectedDepartment;
+    const findings = briefing.findings.filter((finding) => finding.department === department);
+    fragment.append(panel(department, "Department", {},
+      h("div", { class: "small secondary", text: findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"} from the latest briefing.` : "This department has nothing to report from the intelligence on file." })));
+    if (findings.length === 0) {
+      fragment.append(panel("No findings", null, {},
+        h("div", { class: "small secondary", text: "That is not the same as a clean bill of health: it may mean the department lacks the observations to judge." })));
+    }
+    for (const finding of findings) {
+      fragment.append(panel(finding.title, finding.severity === "sound" ? "Report" : finding.severity, { status: finding.severity, class: severityPanelClass(finding.severity) },
+        h("div", { class: "small secondary", text: finding.detail }),
+        h("div", { class: "row" },
+          h("span", { class: "tiny", text: `CONFIDENCE ${confidenceLabel(finding.confidence).toUpperCase()}` }),
+          h("span", { class: "tiny", text: finding.proposal ? `PROPOSAL · ${finding.evidence.length} EVIDENCE` : `${finding.evidence.length} EVIDENCE` })),
+      ));
+    }
+  }
+  return fragment;
+}
+
+function confidenceLabel(confidence) {
+  if (confidence < 0.4) return "Low";
+  if (confidence < 0.7) return "Moderate";
+  return "High";
+}
+
+// MARK: - Orders
+
+function ordersView() {
+  const fragment = document.createDocumentFragment();
+  const orders = activeOrders();
+  if (ui.orderDetailId) {
+    const order = orders.find((item) => item.id === ui.orderDetailId);
+    if (order) { fragment.append(orderDetailView(order)); return fragment; }
+    ui.orderDetailId = null;
+  }
+  if (orders.length === 0) {
+    fragment.append(emptyState("☰", "No orders on file",
+      "The cabinet drafts orders when it meets. Nothing here moves a unit until you approve it, and even then it is you who carries it out."));
+    return fragment;
+  }
+  if (store.settings.emergencyStopEngaged) {
+    fragment.append(h("div", { class: "banner critical", text: "Emergency stop engaged. No order can be approved until it is released." }));
+  }
+  for (const status of engine.ORDER_STATUSES) {
+    const group = orders.filter((order) => order.status === status);
+    if (group.length === 0) continue;
+    fragment.append(h("h3", { class: "section-heading", text: `${status} · ${group.length}` }));
+    for (const order of group) {
+      fragment.append(h("button", {
+        class: "panel", style: "text-align:left",
+        onclick: () => { ui.orderDetailId = order.id; render(); window.scrollTo(0, 0); },
+      },
+        h("div", { class: "row", style: "width:100%" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: order.title }),
+            h("div", { class: "tiny", text: `${order.department} · ${confidenceLabel(order.confidence)} · ${estimatedDuration(order.estimatedMinutes)}` })),
+          h("span", { class: `badge ${statusOfOrder(order.status)}`, text: order.status.toUpperCase() })),
+      ));
+    }
+  }
+  return fragment;
+}
+
+function estimatedDuration(minutes) {
+  if (!minutes || minutes <= 0) return "Immediate";
+  const hours = Math.trunc(minutes / 60);
+  const rest = minutes % 60;
+  if (hours === 0) return `${rest}m`;
+  if (rest === 0) return `${hours}h`;
+  return `${hours}h ${rest}m`;
+}
+
+function orderById(id) { return activeOrders().find((order) => order.id === id) ?? null; }
+
+function patchOrder(id, change, message) {
+  const orders = activeOrders().map((order) => (order.id === id ? { ...order, ...change(order) } : order));
+  setOrders(orders);
+  persistAndRender();
+  if (message) toast(message);
+}
+
+function approveOrder(id) {
+  if (store.settings.emergencyStopEngaged) { toast("Emergency stop is engaged. Release it under Settings to approve orders."); return; }
+  patchOrder(id, () => ({ status: "Approved", decidedAt: new Date().toISOString() }), "Order approved. Follow the guided steps to carry it out.");
+}
+function rejectOrder(id, note) {
+  patchOrder(id, () => ({ status: "Rejected", decidedAt: new Date().toISOString(), commanderNote: note.trim() ? note : null }), "Order rejected.");
+}
+function modifyAndApprove(id, objective, note) {
+  if (store.settings.emergencyStopEngaged) { toast("Emergency stop is engaged. Release it under Settings to approve orders."); return; }
+  patchOrder(id, () => ({ objective: objective.trim() || orderById(id)?.objective, commanderNote: note.trim() ? note : null, status: "Approved", decidedAt: new Date().toISOString() }), "Order modified and approved.");
+}
+function deferOrder(id) { patchOrder(id, () => ({ status: "Awaiting Information" }), "Order deferred, awaiting more intelligence."); }
+function markInProgress(id) { patchOrder(id, () => ({ status: "In Progress" }), "Order marked in progress."); }
+function markCompleted(id) { patchOrder(id, () => ({ status: "Completed", completedAt: new Date().toISOString() }), "Order recorded as completed."); }
+function markFailed(id, reason) {
+  patchOrder(id, () => ({ status: "Failed", failureReason: reason.trim() || "Reported failed by the Supreme Commander.", completedAt: new Date().toISOString() }), "Order recorded as failed.");
+}
+function recordOutcome(id, outcome) {
+  const order = orderById(id);
+  if (!order) return;
+  if (order.status !== "Approved" && order.status !== "Completed") { toast("An outcome can be recorded on an approved or completed order."); return; }
+  const message = outcome === "Achieved" ? "Outcome recorded as achieved."
+    : outcome === "Not Achieved" ? "Outcome recorded as not achieved."
+      : "Outcome recorded as unknown: the benefit could not be told.";
+  patchOrder(id, () => ({ outcome }), message);
+}
+
+function orderDetailView(order) {
+  const fragment = document.createDocumentFragment();
+  const expired = order.status === "Pending" && order.expiresAt && Date.now() > engine.toMs(order.expiresAt);
+  fragment.append(panel(order.title, order.status, {},
+    h("button", { class: "link", style: "text-align:left", onclick: () => { ui.orderDetailId = null; render(); } }, "← Orders"),
+    h("div", { class: "small", text: order.objective }),
+  ));
+
+  const rows = [
+    ["Responsible", order.department],
+    order.affectedTargets.length ? ["Affected", order.affectedTargets.join(", ")] : null,
+    ["Duration", estimatedDuration(order.estimatedMinutes)],
+    ["Confidence", confidenceLabel(order.confidence)],
+    order.status === "Pending" && order.expiresAt ? ["Expires", formatDate(order.expiresAt)] : null,
+  ].filter(Boolean);
+  fragment.append(panel("The Cabinet's Case", null, {}, rows.map(([label, value]) => labelled(label, value))));
+
+  fragment.append(panel("Expected Benefit", null, {},
+    h("div", { class: "small secondary", text: order.expectedBenefit || "Not stated." })));
+  fragment.append(panel("Risk", null, {},
+    h("div", { class: "small secondary", text: order.risk || "Not stated." })));
+  fragment.append(panel("Reasoning", null, {},
+    h("div", { class: "small secondary", text: order.reasoning || "Not stated." }),
+    h("div", { class: "tiny", text: order.evidence.length ? `Rests on ${order.evidence.length} recorded observation${order.evidence.length === 1 ? "" : "s"}.` : "No specific observation is cited for this order." })));
+
+  if (order.commanderNote) {
+    fragment.append(panel("Your Note", "Supreme Commander", {}, h("div", { class: "small", text: order.commanderNote })));
+  }
+
+  if (order.status === "Failed" && order.failureReason) {
+    fragment.append(panel("Recorded Failure", null, { status: "critical" }, h("div", { class: "small secondary", text: order.failureReason })));
+  }
+
+  // Guided execution
+  if ((order.status === "Approved" || order.status === "In Progress") && order.guidedSteps?.length) {
+    fragment.append(panel("Guided Execution", "You carry this out", { status: "caution" },
+      h("div", { class: "small secondary", text: "War Cabinet cannot act in the game. Work through these steps yourself, then record the outcome." }),
+      order.guidedSteps.map((step, index) => {
+        const checked = ui.checkedSteps.has(step.id);
+        return h("button", {
+          class: "step", onclick: () => {
+            if (checked) ui.checkedSteps.delete(step.id); else ui.checkedSteps.add(step.id);
+            render();
+          },
+        },
+          h("span", { class: `box ${checked ? "checked" : ""}`, text: checked ? "✓" : "" }),
+          h("span", { class: "grow" },
+            h("span", { class: "instruction", text: `${index + 1}. ${step.instruction}` }), h("br"),
+            h("span", { class: "where", text: step.location }), h("br"),
+            h("span", { class: "expect", text: `Expect: ${step.expectedResult}` })));
+      }),
+    ));
+  }
+
+  if (order.status === "Approved" || order.status === "Completed") {
+    fragment.append(panel("Outcome", "Supreme Commander", { status: order.outcome === "Achieved" ? "sound" : order.outcome === "Not Achieved" ? "caution" : "unknown" },
+      h("div", { class: "small secondary", text: "Record whether this order achieved the benefit it promised. This is your judgement, kept on the order — it is not an observation, and an order left without one counts neither way." }),
+      order.outcome ? labelled("Recorded", order.outcome) : null,
+      h("div", { class: "row-buttons" }, engine.ORDER_OUTCOMES.map((outcome) => h("button", {
+        class: outcome === order.outcome ? "brass" : "quiet",
+        onclick: () => recordOutcome(order.id, outcome),
+      }, outcome))),
+    ));
+  }
+
+  // Decisions
+  if (order.status === "Pending") {
+    const disabled = store.settings.emergencyStopEngaged || Boolean(expired);
+    if (expired) fragment.append(h("div", { class: "banner critical", text: "This order has passed its expiry and can no longer be approved." }));
+    fragment.append(panel("Decision", null, {},
+      h("button", { class: "green", disabled, onclick: () => approveOrder(order.id) }, "Approve"),
+      h("button", { class: "quiet", onclick: () => { deferOrder(order.id); } }, "Defer"),
+    ));
+
+    const objectiveInput = h("textarea", { "aria-label": "Revised objective" });
+    objectiveInput.value = order.objective;
+    const noteInput = h("input", { type: "text", placeholder: "Your note (optional)", "aria-label": "Your note" });
+    fragment.append(panel("Modify and Approve", null, {},
+      h("label", { class: "field" }, "Objective", objectiveInput),
+      noteInput,
+      h("button", { class: "brass", disabled, onclick: () => modifyAndApprove(order.id, objectiveInput.value, noteInput.value) }, "Modify and Approve"),
+    ));
+
+    const rejectNote = h("input", { type: "text", placeholder: "Reason (optional)", "aria-label": "Reject reason" });
+    fragment.append(panel("Reject", null, {},
+      h("div", { class: "small secondary", text: "Rejecting keeps the order on file so the cabinet can learn what you will not accept." }),
+      rejectNote,
+      h("button", { class: "danger", onclick: () => rejectOrder(order.id, rejectNote.value) }, "Reject Order"),
+    ));
+  } else if (order.status === "Awaiting Information") {
+    fragment.append(h("div", { class: "panel" },
+      h("div", { class: "small muted", text: "Re-convene the cabinet once you have the intelligence this order needed." })));
+  } else if (order.status === "Approved" || order.status === "In Progress") {
+    const failureInput = h("input", { type: "text", placeholder: "What happened?", "aria-label": "Failure reason" });
+    fragment.append(panel("Record the Result", null, {},
+      h("div", { class: "row-buttons" },
+        h("button", { class: "green", onclick: () => markCompleted(order.id) }, "Completed"),
+        order.status === "Approved" ? h("button", { class: "quiet", onclick: () => markInProgress(order.id) }, "Mark as In Progress") : null,
+      ),
+      failureInput,
+      h("button", { class: "danger", onclick: () => markFailed(order.id, failureInput.value) }, "Failed"),
+    ));
+  }
+  return fragment;
+}
+
+// MARK: - Intelligence
+
+function intelView() {
+  const campaign = activeCampaign();
+  const fragment = document.createDocumentFragment();
+  if (ui.dossierProvinceId) {
+    const province = campaign.provinces.find((item) => item.id === ui.dossierProvinceId);
+    if (province) return dossierView(province);
+    ui.dossierProvinceId = null;
+  }
+  const orders = activeOrders();
+
+  // Provinces
+  if (campaign.provinces.length) {
+    fragment.append(panel("Provinces", `${campaign.provinces.length} on file`, {},
+      campaign.provinces.map((province) => h("button", {
+        class: "row", style: "width:100%;border:0;background:none;text-align:left;min-height:0;padding:6px 0",
+        onclick: () => { ui.dossierProvinceId = province.id; render(); window.scrollTo(0, 0); },
+      },
+        h("span", { class: "grow" },
+          h("span", { class: "title" }, province.name, province.isCapital ? " ★ " : " ", provenanceBadge(province.provenance)), h("br"),
+          h("span", { class: "tiny", text: `${engine.TERRAIN_DISPLAY[province.terrain] ?? province.terrain} · ${Math.trunc(province.morale)}% morale${province.produces ? ` · ${engine.resourceName(province.produces)}` : ""}` })),
+        h("span", { class: "status", style: `color:var(--signal-${moraleColorName(province.morale)});padding-top:4px`, text: "●" }),
+        h("span", { class: "tiny", style: "padding-top:3px", text: "›" }),
+      )),
+      h("button", { class: "danger", onclick: () => { campaign.provinces = []; ui.dossierProvinceId = null; persistAndRender(); } }, "Clear Province Records"),
+    ));
+  }
+
+  // Armies
+  if (campaign.armies.length) {
+    fragment.append(panel("Armies", `${campaign.armies.length} on file`, {},
+      campaign.armies.map((army) => {
+        const total = army.units.reduce((sum, unit) => sum + unit.count, 0);
+        return h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: army.name }),
+            h("div", { class: "tiny", text: army.units.length ? army.units.map((unit) => `${unit.unit} ×${unit.count}`).join(", ") : "No units on file" })),
+          h("div", { class: "mono small", style: "color:var(--brass)", text: `${total} units` }));
+      }),
+      h("button", { class: "danger", onclick: () => { campaign.armies = []; persistAndRender(); } }, "Clear Army Records"),
+    ));
+  }
+
+  fragment.append(pasteTextPanel());
+
+  if ((campaign.intel ?? []).length) {
+    fragment.append(panel("Reports", `${campaign.intel.length} on file`, {},
+      campaign.intel.map((report) => h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: report.subject }),
+          h("div", { class: "small secondary", text: report.summary }),
+          h("div", { class: "tiny", text: `${report.source} · ${report.isConfirmed ? "confirmed" : "inference"}` }))))));
+  }
+
+  if (campaign.economy && engine.isUsableProvenance(campaign.economy.provenance)) {
+    const economy = campaign.economy;
+    fragment.append(panel("Resources", "Observed", { status: "sound" },
+      engine.RESOURCE_KEYS.map((resource) => {
+        const stock = economy.stock?.[resource];
+        const income = economy.hourlyIncome?.[resource];
+        return h("div", { class: "row" },
+          h("div", { class: "grow small", text: engine.resourceName(resource) }),
+          h("div", { class: "mono small", text: stock == null ? "—" : engine.StrategyRules.compactFigure(stock) }),
+          income == null ? null : h("div", { class: "mono tiny", style: `width:74px;text-align:right;color:var(--signal-${income >= 0 ? "green" : "red"})`, text: `${income >= 0 ? "+" : ""}${engine.StrategyRules.compactFigure(income)}/h` }));
+      })));
+  }
+
+  if ((campaign.research ?? []).length) {
+    fragment.append(panel("Research Tree", `${campaign.research.length} entries on file`, {},
+      [...campaign.research].sort((a, b) => a.dayOfAvailability - b.dayOfAvailability || a.unit.localeCompare(b.unit)).map((entry) => h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, `${entry.unit} L${entry.level} `, provenanceBadge(entry.provenance)),
+          h("div", { class: "tiny", text: `Available day ${entry.dayOfAvailability} · ${Object.entries(entry.cost).map(([resource, value]) => `${engine.resourceName(resource)} ${Math.trunc(value)}`).join(", ")}` })),
+        h("div", { class: "mono small", style: "color:var(--brass)", text: `D${entry.dayOfAvailability}` }))),
+      h("button", { class: "danger", onclick: () => { campaign.research = []; persistAndRender(); } }, "Clear Research Records"),
+    ));
+  }
+
+  if ((campaign.diplomacy ?? []).length) {
+    fragment.append(panel("Diplomacy", `${campaign.diplomacy.length} nations on file`, {},
+      [...campaign.diplomacy].sort((a, b) => a.nation.localeCompare(b.nation)).map((entry) => h("div", { class: "row" },
+        h("div", { class: "grow" }, h("span", { class: "title", text: entry.nation }), " ", provenanceBadge(entry.provenance)),
+        h("span", { class: `badge ${relationClass(entry.relation)}`, text: entry.relation.toUpperCase() }))),
+      h("button", { class: "danger", onclick: () => { campaign.diplomacy = []; persistAndRender(); } }, "Clear Diplomacy Records"),
+    ));
+  }
+
+  if ((campaign.market ?? []).length) {
+    fragment.append(panel("Market", `${campaign.market.length} offers on file`, {},
+      campaign.market.map((offer) => h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, `${offer.direction} ${engine.resourceName(offer.resource)} `, provenanceBadge(offer.provenance)),
+          h("div", { class: "tiny", text: `${engine.StrategyRules.compactFigure(offer.quantity)} for ${engine.StrategyRules.compactFigure(offer.price)}` })),
+        h("span", { class: `badge ${offer.direction === "Buy" ? "buy" : "sell"}`, text: offer.direction.toUpperCase() }))),
+      h("button", { class: "danger", onclick: () => { campaign.market = []; persistAndRender(); } }, "Clear Market Offers"),
+    ));
+  }
+
+  fragment.append(manualProvinceForm(campaign));
+  fragment.append(manualArmyForm(campaign, orders));
+  fragment.append(manualEconomyForm(campaign));
+  fragment.append(manualResearchForm(campaign));
+  fragment.append(manualDiplomacyForm(campaign));
+  fragment.append(manualMarketForm(campaign));
+  return fragment;
+}
+
+function moraleColorName(morale) {
+  const status = moraleStatus(morale);
+  if (status === "critical") return "red";
+  if (status === "caution") return "amber";
+  return "green";
+}
+function relationClass(relation) {
+  if (relation === "War") return "critical";
+  if (relation === "Coalition" || relation === "Alliance") return "sound";
+  return "caution";
+}
+
+function pasteTextPanel() {
+  const campaign = activeCampaign();
+  const textarea = h("textarea", {
+    placeholder: "Paste text copied from a game screenshot (e.g. iPhone Live Text: select the text in Photos → Copy). One text block per line.",
+    oninput: (event) => { ui.pasteText = event.target.value; },
+  });
+  textarea.value = ui.pasteText;
+  const sourceSelect = selectFrom(["Auto", ...engine.PANEL_KINDS], ui.pastePanel, (value) => { ui.pastePanel = value; });
+  const readButton = h("button", {
+    class: "brass", onclick: () => readPastedText(),
+  }, "Read Text");
+
+  const children = [
+    h("div", { class: "small secondary", text: "Read a game panel from text you copied off a screenshot. Nothing is uploaded: classification and extraction run on this device." }),
+    textarea,
+    h("div", { class: "form-row" }, sourceSelect, readButton),
+  ];
+  if (native.hasNativeHost) {
+    children.push(h("button", {
+      class: "quiet", onclick: () => {
+        native.readScreenshot().then((file) => {
+          if (!file) return;
+          ui.pasteText = file.lines.join("\n");
+          ui.pastePanel = "Auto";
+          ui.pasteSource = file.name;
+          readPastedText();
+        }).catch((error) => toast(String(error.message || error)));
+      },
+    }, "Read Screenshot with Windows OCR (native)"));
+  }
+  if (ui.pasteSource) {
+    children.push(h("div", { class: "tiny", text: `Text came from ${ui.pasteSource}.` }));
+  }
+  if (ui.pasteResult) {
+    const { kind, result, classification } = ui.pasteResult;
+    const lines = [];
+    if (kind === "Unrecognised") {
+      lines.push(h("div", { class: "small secondary", text: "The text matched no known panel. Choose the panel yourself from the menu above, then read it again." }));
+    } else {
+      if (classification?.kind !== kind && classification?.kind !== "Unrecognised") {
+        lines.push(h("div", { class: "tiny", text: `Classifier read this as ${classification.kind}; read as ${kind}${classification.isAmbiguous ? " (ambiguous)" : ""}.` }));
+      }
+      const counts = [
+        result.provinces.length ? `${result.provinces.length} province${result.provinces.length === 1 ? "" : "s"}` : null,
+        result.armies.length ? `${result.armies.length} arm${result.armies.length === 1 ? "y" : "ies"}` : null,
+        result.economy ? "resources" : null,
+        result.production.length ? `${result.production.length} queue entr${result.production.length === 1 ? "y" : "ies"}` : null,
+        result.intel.length ? `${result.intel.length} report${result.intel.length === 1 ? "" : "s"}` : null,
+        result.research.length ? `${result.research.length} research entr${result.research.length === 1 ? "y" : "ies"}` : null,
+        result.diplomacy.length ? `${result.diplomacy.length} relation${result.diplomacy.length === 1 ? "" : "s"}` : null,
+        result.market.length ? `${result.market.length} market offer${result.market.length === 1 ? "" : "s"}` : null,
+      ].filter(Boolean);
+      lines.push(h("div", { class: "small", text: `${kind}: ${counts.length ? counts.join(", ") : "nothing readable"}.` }));
+      if (result.provinces.length) lines.push(h("div", { class: "tiny", text: result.provinces.map((province) => `${province.name} (${Math.trunc(province.morale)}% morale)`).join(" · ") }));
+      if (result.armies.length) lines.push(h("div", { class: "tiny", text: result.armies.flatMap((army) => army.units.map((unit) => `${unit.unit} L${unit.level} ×${unit.count}`)).join(" · ") }));
+      if (result.research.length) lines.push(h("div", { class: "tiny", text: result.research.map((entry) => `${entry.unit} L${entry.level} day ${entry.dayOfAvailability}`).join(" · ") }));
+      if (result.diplomacy.length) lines.push(h("div", { class: "tiny", text: result.diplomacy.map((entry) => `${entry.nation}: ${entry.relation}`).join(" · ") }));
+      if (result.market.length) lines.push(h("div", { class: "tiny", text: result.market.map((offer) => `${offer.direction} ${engine.resourceName(offer.resource)} ${engine.StrategyRules.compactFigure(offer.quantity)} @ ${engine.StrategyRules.compactFigure(offer.price)}`).join(" · ") }));
+    }
+    for (const field of result.unreadableFields) {
+      lines.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: field }));
+    }
+    lines.push(h("div", { class: "row-buttons" },
+      h("button", {
+        class: "green", disabled: !result || result.recordCount === 0, onclick: () => {
+          const applied = applyExtraction(result);
+          ui.pasteResult = null;
+          ui.pasteText = "";
+          ui.pasteSource = "";
+          campaign.updatedAt = new Date().toISOString();
+          persistAndRender();
+          toast(`Applied ${applied} record${applied === 1 ? "" : "s"}.`);
+        },
+      }, "Apply to Round"),
+      h("button", { class: "quiet", onclick: () => { ui.pasteResult = null; render(); } }, "Discard"),
+    ));
+    children.push(divider(), ...lines);
+  }
+  return panel("Read Pasted Text", "Intelligence", {}, ...children);
+}
+
+function readPastedText() {
+  const campaign = activeCampaign();
+  const lines = ui.pasteText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length === 0) { toast("Paste some text first."); return; }
+  const classification = engine.classifyPanel(lines);
+  const kind = ui.pastePanel === "Auto" ? classification.kind : ui.pastePanel;
+  const result = kind === "Unrecognised" ? null : engine.extract(lines, kind, campaign.nation.doctrine, Date.now(), catalogue);
+  ui.pasteResult = { kind, result, classification };
+  render();
+}
+
+function applyExtraction(result) {
+  const campaign = activeCampaign();
+  let applied = 0;
+  if (!result) return 0;
+  if (result.economy) { campaign.economy = result.economy; applied += 1; }
+  if (result.provinces.length) {
+    for (const incoming of result.provinces) {
+      const index = campaign.provinces.findIndex((province) => province.name.toLowerCase() === incoming.name.toLowerCase());
+      if (index >= 0) campaign.provinces[index] = { ...incoming, id: campaign.provinces[index].id };
+      else campaign.provinces.push(incoming);
+    }
+    applied += result.provinces.length;
+  }
+  if (result.armies.length) { campaign.armies.push(...result.armies); applied += result.armies.length; }
+  if (result.production.length) { campaign.production.push(...result.production); applied += result.production.length; }
+  if (result.intel.length) { campaign.intel.push(...result.intel); applied += result.intel.length; }
+  if (result.research.length) {
+    for (const entry of result.research) {
+      campaign.research = (campaign.research ?? []).filter((existing) => !(existing.unit.toLowerCase() === entry.unit.toLowerCase() && existing.level === entry.level));
+      campaign.research.push(entry);
+    }
+    applied += result.research.length;
+  }
+  if (result.diplomacy.length) {
+    for (const entry of result.diplomacy) {
+      campaign.diplomacy = (campaign.diplomacy ?? []).filter((existing) => existing.nation.toLowerCase() !== entry.nation.toLowerCase());
+      campaign.diplomacy.push(entry);
+    }
+    applied += result.diplomacy.length;
+  }
+  if (result.market.length) {
+    for (const offer of result.market) {
+      campaign.market = (campaign.market ?? []).filter((existing) => !(existing.resource === offer.resource && existing.direction === offer.direction && existing.quantity === offer.quantity && existing.price === offer.price));
+      campaign.market.push(offer);
+    }
+    applied += result.market.length;
+  }
+  return applied;
+}
+
+// MARK: - Province dossier
+
+function dossierView(province) {
+  const campaign = activeCampaign();
+  const dossier = engine.buildDossier(province, activeOrders(), campaign.briefing);
+  const fragment = document.createDocumentFragment();
+  const status = moraleStatus(province.morale);
+  fragment.append(panel(province.name, "Province", { status },
+    h("button", { class: "link", style: "text-align:left", onclick: () => { ui.dossierProvinceId = null; render(); } }, "← Intelligence"),
+    h("div", { class: "row" },
+      h("div", { class: "mono", style: `font-size:28px;font-weight:500;color:var(--signal-${moraleColorName(province.morale)})`, text: `${Math.trunc(province.morale)}%` }),
+      h("div", { class: "grow", style: "padding-left:10px" },
+        h("div", { class: "overline", text: "Morale" }),
+        h("div", { class: "small", text: engine.TERRAIN_DISPLAY[province.terrain] ?? province.terrain })),
+      province.isCapital ? h("span", { style: "color:var(--brass)", text: "★" }) : null,
+      provenanceBadge(province.provenance)),
+    divider(),
+    h("div", { class: "figures" },
+      figure("Buildings", dossier.buildings.length, "known"),
+      figure("Open Orders", dossier.openOrders.length, "name it"),
+      dossier.briefingAt === null ? figure("Findings", "—", "no briefing") : figure("Findings", dossier.findings.length, "name it", dossier.findings.length ? "caution" : null),
+    ),
+    divider(),
+    labelled("Produces", province.produces ? engine.resourceName(province.produces) : "Nothing recorded"),
+    labelled("Confirmed", formatDate(province.observedAt)),
+    labelled("Source", province.provenance),
+  ));
+
+  fragment.append(panel("Buildings", dossier.buildings.length ? `${dossier.buildings.length} known` : "None known", {},
+    dossier.buildings.length === 0
+      ? h("div", { class: "small muted", text: "No building has been recorded in this province. That is an absence of observation, not a statement that the province is empty." })
+      : dossier.buildings.map((building) => h("div", { class: "row" },
+        h("div", { class: "grow small", text: building.name }),
+        h("div", { class: "mono small", style: `color:var(--signal-${building.level >= building.maxLevel ? "green" : "amber"})`, text: `Level ${building.level} of ${building.maxLevel}` })))));
+
+  fragment.append(panel("Open Orders", dossier.openOrders.length ? `${dossier.openOrders.length} name it` : "None name it", {},
+    dossier.openOrders.length === 0
+      ? h("div", { class: "small muted", text: "No open order names this province. Pending, approved and in-progress orders are checked; decided orders are not listed here." })
+      : dossier.openOrders.map((order) => h("div", { class: "row" },
+        h("span", { class: `badge ${statusOfOrder(order.status)}`, text: order.status.toUpperCase() }),
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: order.title }),
+          h("div", { class: "tiny", text: order.department }))))));
+
+  const findingStatus = dossier.briefingAt === null ? "unknown" : dossier.findings.length === 0 ? "sound" : engine.StrategyRules.worst(dossier.findings.map((finding) => finding.severity));
+  fragment.append(panel("Findings", dossier.briefingAt === null ? "Cabinet has not met" : "Latest briefing", { status: findingStatus },
+    dossier.briefingAt !== null ? h("div", { class: "tiny", text: `From the briefing of ${formatDate(dossier.briefingAt)}.` }) : null,
+    dossier.briefingAt === null
+      ? h("div", { class: "small muted", text: "The cabinet has not met in this session, so there are no findings to show. Convene it from the Command tab." })
+      : dossier.findings.length === 0
+        ? h("div", { class: "small muted", text: "No finding in the latest briefing names this province." })
+        : dossier.findings.map((finding) => h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: finding.title }),
+            h("div", { class: "tiny", text: `${engine.DEPARTMENT_SHORT[finding.department] ?? finding.department} · ${finding.severity}` }))))));
+  return fragment;
+}
+
+// MARK: - Manual entry
+
+function manualProvinceForm(campaign) {
+  const nameInput = h("input", { type: "text", placeholder: "Province name", "aria-label": "Province name" });
+  const moraleInput = h("input", { type: "number", min: "0", max: "100", value: "80", "aria-label": "Morale" });
+  let terrain = "plains";
+  let produces = "";
+  let capital = false;
+  return panel("Add a Province", "By hand", {},
+    h("label", { class: "field" }, "Name", nameInput),
+    h("div", { class: "form-grid three" },
+      h("label", { class: "field" }, "Morale %", moraleInput),
+      h("label", { class: "field" }, "Terrain", selectFrom(engine.LAND_TERRAINS.map((value) => [value, engine.TERRAIN_DISPLAY[value]]), terrain, (value) => { terrain = value; })),
+      h("label", { class: "field" }, "Produces", selectFrom([["", "Nothing"], ...engine.STOCKPILED.map((value) => [value, engine.resourceName(value)])], produces, (value) => { produces = value; })),
+    ),
+    h("label", { class: "checkline" }, (() => { const box = h("input", { type: "checkbox", onchange: (event) => { capital = event.target.checked; } }); return box; })(), "Capital province"),
+    h("button", {
+      class: "brass", onclick: () => {
+        const name = nameInput.value.trim();
+        if (!name) { toast("Give the province a name."); return; }
+        const record = {
+          id: engine.newId(), name, isCapital: capital, isUrban: terrain === "urban",
+          morale: engine.clamp(Number(moraleInput.value) || 0, 0, 100), produces: produces || null,
+          terrain, buildings: [], isOwned: true, provenance: "observed", observedAt: new Date().toISOString(),
+        };
+        const index = campaign.provinces.findIndex((province) => province.name.toLowerCase() === name.toLowerCase());
+        if (index >= 0) campaign.provinces[index] = { ...record, id: campaign.provinces[index].id };
+        else campaign.provinces.push(record);
+        campaign.updatedAt = new Date().toISOString();
+        persistAndRender();
+        toast(`Recorded ${name}.`);
+      },
+    }, "Add Province"));
+}
+
+function manualArmyForm(campaign) {
+  const nameInput = h("input", { type: "text", placeholder: "Army name", value: "My Army", "aria-label": "Army name" });
+  let unit = catalogue.unitNames[0] ?? "";
+  let level = catalogue.describedLevels(unit)[0] ?? 1;
+  let friendly = true;
+  let terrain = "plains";
+  const countInput = h("input", { type: "number", min: "1", value: "10", "aria-label": "Count" });
+  const provinceInput = h("input", { type: "text", placeholder: "Province (optional)", "aria-label": "Province" });
+  const unitSelect = selectFrom(catalogue.unitNames, unit, (value) => { unit = value; level = catalogue.describedLevels(value)[0] ?? 1; render(); });
+  const levelSelect = selectFrom(catalogue.describedLevels(unit).map(String), String(level), (value) => { level = Number(value); });
+  return panel("Add an Army", "By hand", {},
+    h("label", { class: "field" }, "Name", nameInput),
+    h("div", { class: "form-grid two" },
+      h("label", { class: "field" }, "Unit", unitSelect),
+      h("label", { class: "field" }, "Level", levelSelect),
+    ),
+    h("div", { class: "form-grid three" },
+      h("label", { class: "field" }, "Count", countInput),
+      h("label", { class: "field" }, "Side", selectFrom([["friendly", "Friendly"], ["enemy", "Enemy"]], friendly ? "friendly" : "enemy", (value) => { friendly = value === "friendly"; })),
+      h("label", { class: "field" }, "Terrain", selectFrom(engine.LAND_TERRAINS.map((value) => [value, engine.TERRAIN_DISPLAY[value]]), terrain, (value) => { terrain = value; })),
+    ),
+    h("label", { class: "field" }, "Province", provinceInput),
+    h("button", {
+      class: "brass", onclick: () => {
+        if (!unit) { toast("The unit catalogue has not loaded."); return; }
+        const count = Math.max(1, Math.trunc(Number(countInput.value) || 1));
+        const army = {
+          id: engine.newId(), name: nameInput.value.trim() || "My Army",
+          owner: friendly ? campaign.nation.name : "Unknown", doctrine: friendly ? campaign.nation.doctrine : campaign.nation.doctrine,
+          isFriendly: friendly, units: [{ id: engine.newId(), unit, level, count, healthFraction: 1 }],
+          terrain, provinceName: provinceInput.value.trim() || null, destination: null, arrivalAt: null,
+          provenance: "observed", observedAt: new Date().toISOString(),
+        };
+        campaign.armies.push(army);
+        campaign.updatedAt = new Date().toISOString();
+        persistAndRender();
+        toast(`Added ${army.name}.`);
+      },
+    }, "Add Army"));
+}
+
+function manualEconomyForm(campaign) {
+  const inputs = {};
+  for (const resource of engine.STOCKPILED) {
+    inputs[resource] = {
+      stock: h("input", { type: "number", placeholder: "0", "aria-label": `${resource} stock` }),
+      income: h("input", { type: "number", placeholder: "0", "aria-label": `${resource} income per hour` }),
+    };
+    const existing = campaign.economy;
+    if (existing?.stock?.[resource] !== undefined) inputs[resource].stock.value = String(existing.stock[resource]);
+    if (existing?.hourlyIncome?.[resource] !== undefined) inputs[resource].income.value = String(existing.hourlyIncome[resource]);
+  }
+  return panel("Set Resources", "By hand", {},
+    h("div", { class: "small secondary", text: "Stock and hourly income from the resource bar. Every stockpiled resource needs a figure; blanks are left out rather than guessed." }),
+    engine.STOCKPILED.map((resource) => h("div", { class: "form-row" },
+      h("div", { class: "small", style: "flex:0 0 96px;align-self:center", text: engine.resourceName(resource) }),
+      h("label", { class: "field", style: "flex:1" }, "Stock", inputs[resource].stock),
+      h("label", { class: "field", style: "flex:1" }, "Per hour", inputs[resource].income))),
+    h("button", {
+      class: "brass", onclick: () => {
+        const stock = {};
+        const hourlyIncome = {};
+        for (const resource of engine.STOCKPILED) {
+          const stockValue = Number(inputs[resource].stock.value);
+          const incomeValue = Number(inputs[resource].income.value);
+          if (inputs[resource].stock.value !== "" && Number.isFinite(stockValue)) stock[resource] = stockValue;
+          if (inputs[resource].income.value !== "" && Number.isFinite(incomeValue)) hourlyIncome[resource] = incomeValue;
+        }
+        if (Object.keys(stock).length === 0) { toast("Enter at least one stock figure."); return; }
+        campaign.economy = { stock, hourlyIncome, provenance: "observed", observedAt: new Date().toISOString() };
+        persistAndRender();
+        toast("Resources recorded.");
+      },
+    }, "Save Resources"));
+}
+
+function manualResearchForm(campaign) {
+  let unit = catalogue.unitNames[0] ?? "";
+  let level = 1;
+  const dayInput = h("input", { type: "number", min: "1", value: "1", "aria-label": "Day of availability" });
+  const costInput = h("input", { type: "text", placeholder: "e.g. f1200,o800", "aria-label": "Cost" });
+  return panel("Add Research Entry", "By hand", {},
+    h("div", { class: "form-grid three" },
+      h("label", { class: "field" }, "Unit", selectFrom(catalogue.unitNames, unit, (value) => { unit = value; })),
+      h("label", { class: "field" }, "Level", (() => {
+        const input = h("input", { type: "number", min: "1", value: String(level), oninput: (event) => { level = Number(event.target.value) || 1; } });
+        return input;
+      })()),
+      h("label", { class: "field" }, "Day", dayInput),
+    ),
+    h("label", { class: "field" }, "Cost", costInput),
+    h("button", {
+      class: "brass", onclick: () => {
+        const cost = engine.resourceCosts(costInput.value);
+        const day = Math.trunc(Number(dayInput.value) || 0);
+        if (!unit || !cost || !(day > 0)) { toast("Give a unit, a day and a cost such as f1200,o800."); return; }
+        const entry = { id: engine.newId(), unit, level: Math.max(1, Math.trunc(level)), dayOfAvailability: day, cost, provenance: "observed", observedAt: new Date().toISOString() };
+        campaign.research = (campaign.research ?? []).filter((existing) => !(existing.unit.toLowerCase() === unit.toLowerCase() && existing.level === entry.level));
+        campaign.research.push(entry);
+        persistAndRender();
+        toast(`Recorded ${unit} L${entry.level}.`);
+      },
+    }, "Add Research Entry"));
+}
+
+function manualDiplomacyForm(campaign) {
+  const nationInput = h("input", { type: "text", placeholder: "Nation name", "aria-label": "Nation" });
+  let relation = "War";
+  return panel("Add a Relation", "By hand", {},
+    h("div", { class: "form-grid two" },
+      h("label", { class: "field" }, "Nation", nationInput),
+      h("label", { class: "field" }, "Relation", selectFrom(["War", "Peace", "Right of Way", "Shared Map", "Shared Intelligence", "Coalition", "Alliance", "Unknown"], relation, (value) => { relation = value; })),
+    ),
+    h("button", {
+      class: "brass", onclick: () => {
+        const nation = nationInput.value.trim();
+        if (!nation) { toast("Name the nation."); return; }
+        campaign.diplomacy = (campaign.diplomacy ?? []).filter((existing) => existing.nation.toLowerCase() !== nation.toLowerCase());
+        campaign.diplomacy.push({ id: engine.newId(), nation, relation, provenance: "observed", observedAt: new Date().toISOString() });
+        persistAndRender();
+        toast(`Recorded ${nation}: ${relation}.`);
+      },
+    }, "Add Relation"));
+}
+
+function manualMarketForm(campaign) {
+  let resource = "food";
+  let direction = "Buy";
+  const quantityInput = h("input", { type: "number", min: "1", placeholder: "Quantity", "aria-label": "Quantity" });
+  const priceInput = h("input", { type: "number", min: "0", placeholder: "Price", "aria-label": "Price" });
+  return panel("Add a Market Offer", "By hand", {},
+    h("div", { class: "form-grid four" },
+      h("label", { class: "field" }, "Resource", selectFrom(engine.STOCKPILED.map((value) => [value, engine.resourceName(value)]), resource, (value) => { resource = value; })),
+      h("label", { class: "field" }, "Direction", selectFrom(["Buy", "Sell"], direction, (value) => { direction = value; })),
+      h("label", { class: "field" }, "Quantity", quantityInput),
+      h("label", { class: "field" }, "Price", priceInput),
+    ),
+    h("button", {
+      class: "brass", onclick: () => {
+        const quantity = Number(quantityInput.value);
+        const price = Number(priceInput.value);
+        if (!(quantity > 0) || !Number.isFinite(price) || price < 0) { toast("Give a quantity and a price."); return; }
+        campaign.market = (campaign.market ?? []).filter((existing) => !(existing.resource === resource && existing.direction === direction && existing.quantity === quantity && existing.price === price));
+        campaign.market.push({ id: engine.newId(), resource, quantity, price, direction, provenance: "observed", observedAt: new Date().toISOString() });
+        persistAndRender();
+        toast(`Recorded ${direction} ${engine.resourceName(resource)}.`);
+      },
+    }, "Add Market Offer"));
+}
+
+
+
+// MARK: - Combat calculator
+
+function unitEditor(key, units, title, doctrine) {
+  const combat = ui.combat;
+  const rows = units.map((unit, index) => h("div", { class: "row" },
+    h("div", { class: "grow small", text: `${unit.unit} L${unit.level} × ${unit.count}` }),
+    h("button", { class: "link", "aria-label": "Remove unit", onclick: () => { units.splice(index, 1); combat.result = null; render(); } }, "✕")));
+  const pendingUnit = combat[`${key}Unit`] ?? catalogue.unitNames[0] ?? "";
+  const levels = catalogue.describedLevels(pendingUnit);
+  const pendingLevel = Number(combat[`${key}Level`] ?? levels[0] ?? 1);
+  const countInput = h("input", { type: "number", min: "1", step: "1", value: String(combat[`${key}Count`] ?? 10), "aria-label": "Count" });
+  return panel(title, `Doctrine ${doctrine}`, {},
+    rows.length ? rows : h("div", { class: "small muted", text: "No units added yet." }),
+    h("div", { class: "form-grid three" },
+      selectFrom(catalogue.unitNames, pendingUnit, (value) => {
+        combat[`${key}Unit`] = value;
+        combat[`${key}Level`] = catalogue.describedLevels(value)[0] ?? 1;
+        render();
+      }, { "aria-label": "Unit" }),
+      selectFrom((levels.length ? levels : [1]).map(String), String(pendingLevel), (value) => { combat[`${key}Level`] = Number(value); }, { "aria-label": "Level" }),
+      countInput),
+    h("button", {
+      class: "brass", onclick: () => {
+        if (!pendingUnit) { toast("The unit catalogue has not loaded."); return; }
+        const count = Math.max(1, Math.trunc(Number(countInput.value) || 1));
+        units.push({ id: engine.newId(), unit: pendingUnit, level: pendingLevel, count, healthFraction: 1 });
+        combat[`${key}Count`] = count;
+        combat.result = null;
+        render();
+      },
+    }, "Add Unit"));
+}
+
+function combatArmy(name, units, terrain, inCoreProvince, fortificationReduction, doctrine) {
+  return {
+    name, doctrine, units: units.map((unit) => ({ ...unit })),
+    terrain, inCoreProvince, fortificationReduction,
+  };
+}
+
+function combatView() {
+  const campaign = activeCampaign();
+  const combat = ui.combat;
+  const doctrine = campaign.nation.doctrine;
+  const fragment = document.createDocumentFragment();
+
+  fragment.append(h("div", { class: "tiny", text: `Rules ${engine.RULES_VERSION} · every run is seeded and reproducible · outcomes are a distribution, not a guarantee.` }));
+
+  fragment.append(unitEditor("attacker", combat.attackerUnits, "Attacker", doctrine));
+  const attackerCore = h("input", { type: "checkbox", checked: combat.attackerCore, onchange: (event) => { combat.attackerCore = event.target.checked; combat.result = null; } });
+  fragment.append(panel("Attacker Conditions", null, {},
+    h("label", { class: "checkline" }, attackerCore, "Core province (+15% damage potential and defence)")));
+
+  fragment.append(unitEditor("defender", combat.defenderUnits, "Defender", doctrine));
+  const defenderCore = h("input", { type: "checkbox", checked: combat.defenderCore, onchange: (event) => { combat.defenderCore = event.target.checked; combat.result = null; } });
+  const fortificationInput = h("input", {
+    type: "number", min: "0", max: "0.95", step: "0.05", value: String(combat.fortification ?? 0), "aria-label": "Fortification reduction",
+    oninput: (event) => { combat.fortification = engine.clamp(Number(event.target.value) || 0, 0, 0.95); },
+  });
+  fragment.append(panel("Defender Conditions", null, {},
+    h("div", { class: "form-grid two" },
+      h("label", { class: "field" }, "Terrain", selectFrom(engine.LAND_TERRAINS.map((value) => [value, engine.TERRAIN_DISPLAY[value]]), combat.defenderTerrain, (value) => { combat.defenderTerrain = value; combat.result = null; })),
+      h("label", { class: "field" }, "Fortification reduction (0–0.95)", fortificationInput)),
+    h("label", { class: "checkline" }, defenderCore, "Core province (+15% damage potential and defence)")));
+
+  const iterationsInput = h("input", { type: "number", min: "50", step: "50", value: String(combat.iterations), "aria-label": "Iterations" });
+  const seedInput = h("input", { type: "number", min: "0", step: "1", value: String(combat.seed), "aria-label": "Seed" });
+
+  fragment.append(panel("Battle", null, {},
+    h("div", { class: "form-grid three" },
+      h("label", { class: "field" }, "Stance", selectFrom(engine.COMBAT_STANCES.map((stance) => [stance, engine.STANCE_DISPLAY[stance]]), combat.stance, (value) => { combat.stance = value; combat.result = null; })),
+      h("label", { class: "field" }, "Iterations", iterationsInput),
+      h("label", { class: "field" }, "Seed", seedInput)),
+    h("div", { class: "tiny", text: engine.STANCE_DETAIL[combat.stance] }),
+    h("div", { class: "row-buttons" },
+      h("button", {
+        class: "green", onclick: () => {
+          combat.iterations = Math.max(50, Math.trunc(Number(iterationsInput.value) || 400));
+          combat.seed = String(Math.max(0, Math.trunc(Number(seedInput.value) || 0)));
+          runSimulation();
+        },
+      }, "Simulate"),
+      h("button", {
+        class: "brass", onclick: () => {
+          if (!combat.attackerUnits.length) { toast("Add attacker units first."); return; }
+          combat.candidates.push(combatArmy(`Candidate ${combat.candidates.length + 1}`, combat.attackerUnits, "plains", combat.attackerCore, 0, doctrine));
+          combat.comparison = null;
+          render();
+          toast(`Added candidate ${combat.candidates.length}.`);
+        },
+      }, "Add Attacker as Candidate"),
+    )));
+
+  if (combat.result) {
+    const result = combat.result;
+    fragment.append(panel("Result", `${Math.trunc(result.winProbability * 100)}% win probability`, { status: result.winProbability >= 0.7 ? "sound" : result.winProbability >= 0.45 ? "caution" : "critical" },
+      h("div", { class: "figures" },
+        figure("Win", `${Math.trunc(result.winProbability * 100)}%`, null),
+        figure("Loss", `${Math.trunc(result.lossProbability * 100)}%`, null),
+        figure("Draws", `${Math.trunc(result.drawProbability * 100)}%`, null)),
+      h("div", { class: "figures" },
+        figure("Attacker Survivors", result.expectedAttackerSurvivors.toFixed(1), "expected"),
+        figure("Defender Survivors", result.expectedDefenderSurvivors.toFixed(1), "expected"),
+        figure("Attacker Losses", `${Math.trunc(result.attackerLossLow)}–${Math.trunc(result.attackerLossHigh)}`, "central band")),
+      divider(),
+      h("div", { class: "small", text: `${engine.verdictFor(result.winProbability)}. ${engine.certaintyNote(result.winProbability)}` }),
+      h("div", { class: "tiny", text: `Seeded run: ${result.iterations} iterations · seed ${combat.seed} · ${engine.STANCE_DISPLAY[combat.stance]}. These are a distribution, not a guarantee.` }),
+      h("button", { class: "quiet", onclick: () => { combat.result = null; render(); } }, "Clear Result"),
+    ));
+  }
+
+  if (combat.candidates.length) {
+    const candidateRows = combat.candidates.map((candidate, index) => h("div", { class: "row" },
+      h("div", { class: "grow small", text: `${index + 1}. ${candidate.units.map((unit) => `${unit.unit} L${unit.level} ×${unit.count}`).join(", ")}` }),
+      h("button", { class: "link", "aria-label": "Remove candidate", onclick: () => { combat.candidates.splice(index, 1); combat.comparison = null; render(); } }, "✕")));
+    const comparisonRows = combat.comparison ? combat.comparison.map(({ army, result }, index) => h("div", { class: "row" },
+      h("div", { class: "grow" },
+        h("div", { class: "title", text: `${index + 1}. ${army.name} — ${Math.trunc(result.winProbability * 100)}%` }),
+        h("div", { class: "tiny", text: `Loss band ${Math.trunc(result.attackerLossLow)}–${Math.trunc(result.attackerLossHigh)} · survivors ${result.expectedAttackerSurvivors.toFixed(1)} · defender survivors ${result.expectedDefenderSurvivors.toFixed(1)}` })),
+      h("span", { class: `badge ${result.winProbability >= 0.7 ? "sound" : result.winProbability >= 0.45 ? "caution" : "critical"}`, text: engine.verdictFor(result.winProbability).toUpperCase() }))) : null;
+    fragment.append(panel("Candidate Comparison", `${combat.candidates.length} candidate${combat.candidates.length === 1 ? "" : "s"}`, {},
+      candidateRows,
+      h("div", { class: "row-buttons" },
+        h("button", {
+          class: "green", onclick: () => compareCandidates(),
+        }, "Compare Candidates"),
+        h("button", { class: "quiet", onclick: () => { combat.candidates = []; combat.comparison = null; render(); } }, "Clear Candidates"),
+      ),
+      comparisonRows,
+      combat.comparison ? h("div", { class: "tiny", text: `Same defender, stance, 400 iterations and seed ${engine.COMPARISON_SEED} for every candidate, so the comparison can be re-run and audited.` }) : null));
+  }
+  return fragment;
+}
+
+function combatDefender(doctrine) {
+  const combat = ui.combat;
+  return combatArmy("Defender", combat.defenderUnits, combat.defenderTerrain, combat.defenderCore, engine.clamp(Number(combat.fortification) || 0, 0, 0.95), doctrine);
+}
+
+function runSimulation() {
+  const campaign = activeCampaign();
+  const combat = ui.combat;
+  const doctrine = campaign.nation.doctrine;
+  if (!combat.attackerUnits.length || !combat.defenderUnits.length) { toast("Add at least one unit to each side."); return; }
+  if (!catalogue.records.length) { toast("The unit catalogue has not loaded."); return; }
+  const attacker = combatArmy("Attacker", combat.attackerUnits, "plains", combat.attackerCore, 0, doctrine);
+  const defender = combatDefender(doctrine);
+  combat.result = engine.simulate(attacker, defender, combat.stance, combat.iterations, BigInt(Math.trunc(Number(combat.seed) || 0)), catalogue);
+  render();
+}
+
+function compareCandidates() {
+  const campaign = activeCampaign();
+  const combat = ui.combat;
+  const doctrine = campaign.nation.doctrine;
+  if (!combat.candidates.length) { toast("Add at least one candidate attacker."); return; }
+  if (!combat.defenderUnits.length) { toast("Add the defender's units first."); return; }
+  if (!catalogue.records.length) { toast("The unit catalogue has not loaded."); return; }
+  const defender = combatDefender(doctrine);
+  combat.comparison = engine.compareCompositions(combat.candidates, defender, combat.stance, 400, engine.COMPARISON_SEED, catalogue);
+  render();
+}
+
+// MARK: - Campaign digest
+
+function digestView() {
+  const campaign = activeCampaign();
+  const digest = engine.buildDigest(campaign, activeOrders(), campaign.briefing);
+  const fragment = document.createDocumentFragment();
+
+  const collection = digest.lastCollection ? `Last collection ${relativeTime(digest.lastCollection)}` : "No collection on file";
+  const briefingLine = digest.lastBriefing ? `last briefing ${relativeTime(digest.lastBriefing)}` : "no briefing yet";
+  fragment.append(panel(campaign.name, `Day ${campaign.nation.dayOfGame}`, {},
+    h("div", { class: "figures" },
+      figure("Approved", digest.approved, null, digest.approved > 0 ? "sound" : null),
+      figure("Rejected", digest.rejected, null, digest.rejected > 0 ? "caution" : null),
+      figure("Failed", digest.failed, null, digest.failed > 0 ? "critical" : null)),
+    divider(),
+    h("div", { class: "tiny", text: `${collection} · ${briefingLine}` })));
+
+  fragment.append(panel("Department Accuracy", digest.departments.length ? `${digest.departments.length} ranked by decisions taken` : "No decisions on file", {},
+    digest.departments.length === 0
+      ? h("div", { class: "small muted", text: "No decision has been taken on an order yet. Approving, rejecting or failing an order records it against its department." })
+      : [...digest.departments.map((entry, index) => h("div", { class: "accuracy-row" },
+        h("div", { class: "accuracy-head" },
+          h("span", { class: "rank", text: String(index + 1) }),
+          h("span", { class: "name", text: entry.department }),
+          h("span", { class: "count", text: `${entry.approved}/${entry.total}` }),
+          h("span", { class: "pct", style: `color:var(--signal-${entry.status === "sound" ? "green" : entry.status === "caution" ? "amber" : "red"})`, text: `${Math.round(entry.accuracy * 100)}%` })),
+        h("div", { class: "bar-track", role: "presentation" }, h("div", { class: `bar-fill ${entry.status}`, style: `width:${Math.max(4, Math.round(entry.accuracy * 100))}%` })))) ),
+    digest.departments.length ? divider() : null,
+    digest.departments.length ? h("div", { class: "tiny", text: "Accuracy is the share of a department's decided orders that were approved. Rejected and failed orders count against it; pending and expired ones count neither way." }) : null));
+
+  fragment.append(panel("Open Orders", digest.openOrders.length ? `${digest.openOrders.length} still open` : "None open", {},
+    digest.openOrders.length === 0
+      ? h("div", { class: "small muted", text: "No order is still open. Pending ones are drafted when the cabinet meets; approved ones are carried out in the game." })
+      : digest.openOrders.map((order) => h("div", { class: "row" },
+        h("span", { class: `badge ${statusOfOrder(order.status)}`, text: order.status.toUpperCase() }),
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: order.title }),
+          h("div", { class: "tiny", text: order.department }))))));
+
+  const worstMorale = digest.provincesNeedingAttention[0]?.morale ?? null;
+  const provinceStatus = worstMorale === null ? "unknown" : worstMorale < engine.StrategyRules.criticalMorale ? "critical" : "caution";
+  fragment.append(panel("Provinces Needing Attention",
+    digest.provincesNeedingAttention.length ? `${digest.provincesNeedingAttention.length} below ${Math.trunc(engine.StrategyRules.watchMorale)}% morale` : `None below ${Math.trunc(engine.StrategyRules.watchMorale)}% morale`,
+    { status: provinceStatus },
+    digest.provincesNeedingAttention.length === 0
+      ? h("div", { class: "small muted", text: "No owned province is below the morale watch line. Provinces you do not hold are not judged here." })
+      : digest.provincesNeedingAttention.map((province) => h("div", { class: "row" },
+        h("div", { class: "grow small", text: `${province.morale < engine.StrategyRules.criticalMorale ? "⚠" : "△"} ${province.name}` }),
+        h("div", { class: "mono small", style: `color:var(--signal-${moraleColorName(province.morale)})`, text: `${Math.trunc(province.morale)}%` })))));
+
+  const briefing = digest.briefing;
+  fragment.append(panel("Latest Briefing", briefing ? relativeTime(briefing.generatedAt) : "None", { status: briefing?.nationalStatus ?? "unknown" },
+    briefing
+      ? h("div", { class: "figures" },
+        figure("Findings", briefing.findings.length, "on file"),
+        figure("Attention", briefing.findings.filter((finding) => finding.severity !== "sound").length, "above advisory", briefing.findings.some((finding) => finding.severity !== "sound") ? "caution" : "sound"),
+        figure("Conflicts", briefing.conflicts.length, null, briefing.conflicts.length ? "caution" : null))
+      : h("div", { class: "small muted", text: "The cabinet has not met in this session. Convene it from the Command tab to produce a briefing." }),
+    briefing && briefing.priorities.length ? divider() : null,
+    briefing ? briefing.priorities.slice(0, 3).map((line, index) => h("div", { class: "row" },
+      h("span", { class: "mono small", style: "color:var(--brass);width:12px", text: String(index + 1) }),
+      h("div", { class: "grow small", text: line }))) : null));
+  return fragment;
+}
+
+// MARK: - Settings, backups and interchange
+
+function settingsView() {
+  const campaign = activeCampaign();
+  const fragment = document.createDocumentFragment();
+
+  fragment.append(panel("Version", `War Cabinet Web ${APP_VERSION}`, {},
+    h("div", { class: "small secondary", text: `Rules ${engine.RULES_VERSION} · ${native.hasNativeHost ? "Windows 11 desktop app (WebView2)" : "Web app (PWA)"}` }),
+    h("div", { class: "tiny", text: `Permanent URL: ${PUBLIC_URL}` }),
+    native.hasNativeHost && ui.nativeInfo ? h("div", { class: "tiny", text: `Desktop version ${ui.nativeInfo.version} · data folder ${ui.nativeInfo.dataFolder}` }) : null,
+    h("div", { class: "row-buttons" },
+      h("button", { onclick: () => window.open(RELEASES_URL, "_blank", "noopener") }, "Releases & updates"),
+      native.hasNativeHost ? h("button", { onclick: () => native.openDataFolder().catch(() => {}) }, "Open data folder") : null)));
+
+  const stopBox = h("input", {
+    type: "checkbox", checked: store.settings.emergencyStopEngaged,
+    onchange: (event) => {
+      store.settings.emergencyStopEngaged = event.target.checked;
+      saveStore();
+      toast(store.settings.emergencyStopEngaged
+        ? "Emergency stop engaged. The cabinet can advise but not propose."
+        : "Emergency stop released.");
+    },
+  });
+  const expiryInput = h("input", { type: "number", min: "5", max: "10080", value: String(store.settings.orderExpiryMinutes ?? 480), "aria-label": "Order expiry minutes" });
+  fragment.append(panel("Orders", "Settings", {},
+    h("label", { class: "checkline" }, stopBox, "Engage the emergency stop"),
+    h("div", { class: "tiny", text: "While engaged, no order can be approved and the cabinet drafts none: every recommendation becomes a note for the file." }),
+    h("div", { class: "form-row" },
+      h("label", { class: "field", style: "flex:1" }, "Order expiry (minutes)", expiryInput),
+      h("button", {
+        class: "brass", onclick: () => {
+          store.settings.orderExpiryMinutes = engine.clamp(Math.trunc(Number(expiryInput.value) || 480), 5, 10080);
+          persistAndRender();
+          toast("Settings saved.");
+        },
+      }, "Save")),
+  ));
+
+  fragment.append(panel("Data Folder", "On this device", {},
+    h("div", { class: "small secondary", text: native.hasNativeHost
+      ? "Campaign data, orders and briefings are stored on this PC by the desktop app, and backups are written beside them. Nothing leaves the computer."
+      : "Campaigns, orders and briefings are stored in this browser's local storage on this device. Nothing is uploaded; clearing Safari site data clears them, so export first." }),
+    h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: exportData }, "Export Campaign Data"),
+      h("button", { class: "brass", onclick: importData }, "Import Campaign Data"),
+    ),
+    h("div", { class: "tiny", text: "Export/import is optional and uses one JSON file on both the web app and the desktop app, so a campaign can be carried between them by hand." }),
+  ));
+
+  if (native.hasNativeHost) {
+    fragment.append(panel("Backups", "Automatic and on demand", {},
+      h("div", { class: "small secondary", text: "The desktop app writes a timestamped backup when data changes and keeps the last 10. Restoring one rolls the campaign data back; the installer and uninstaller never delete your data folder." }),
+      h("div", { class: "row-buttons" },
+        h("button", {
+          class: "brass", onclick: () => {
+            native.backup(JSON.stringify(store)).then((entry) => {
+              toast(entry?.name ? `Backup written: ${entry.name}` : "Backup written.");
+              return native.listBackups();
+            }).then((list) => { ui.backupList = list; render(); }).catch((error) => toast(String(error.message || error)));
+          },
+        }, "Backup Now"),
+        h("button", {
+          class: "brass", onclick: () => {
+            native.restore().then((file) => {
+              if (file) applyImportedText(file.text, `Restored ${file.name}.`);
+            }).catch((error) => toast(String(error.message || error)));
+          },
+        }, "Restore Backup…"),
+      ),
+      ui.backupList?.length ? h("div", {}, ui.backupList.map((entry) => h("div", { class: "row" },
+        h("div", { class: "grow tiny", text: `${entry.name} · ${entry.size} bytes` })))) : null));
+  }
+
+  fragment.append(panel("Rounds", "Switching and creating", {},
+    h("button", {
+      class: "danger", onclick: () => {
+        if (!campaign || !window.confirm(`Delete "${campaign.name}" and its orders? This cannot be undone.`)) return;
+        store.campaigns = store.campaigns.filter((item) => item.id !== campaign.id);
+        delete store.orders[campaign.id];
+        store.activeCampaignId = store.campaigns[0]?.id ?? null;
+        ui.orderDetailId = null;
+        ui.dossierProvinceId = null;
+        persistAndRender();
+      },
+    }, "Delete This Round"),
+  ));
+  fragment.append(newRoundForm());
+
+  fragment.append(panel("Privacy and Limits", "About", {},
+    h("div", { class: "small secondary", text: "No account, no subscription, no paid API, no cloud service. The cabinet is a set of rule engines running entirely on this device." }),
+    h("div", { class: "small secondary", text: "Needs local or native machinery, and the free alternative in this app:" }),
+    h("div", { class: "small muted", text: "• Screenshot OCR — on iPhone use Live Text (open the screenshot in Photos, select the text, Copy) and paste it into Intelligence → Read Pasted Text. On Windows, the desktop app adds Read Screenshot with the built-in Windows OCR." }),
+    h("div", { class: "small muted", text: "• Live screen capture (ReplayKit) and the share-sheet import are features of the native iPhone app only; screenshots and Live Text are the free alternative here." }),
+    h("div", { class: "small muted", text: "• Scheduled reminders would need a push server, so none are sent; the digest and the briefing show when the last collection and briefing were made instead." }),
+    h("div", { class: "small muted", text: "• Live local-network sharing belongs to the Windows companion app; export/import files are the free alternative." }),
+  ));
+
+  fragment.append(panel("Reset", "All data", {},
+    h("button", {
+      class: "danger", onclick: () => {
+        if (!window.confirm("Erase every round, order and setting on this device? Export first if unsure.")) return;
+        store = defaultStore();
+        try { localStorage.removeItem(STORE_KEY); } catch {}
+        ui.orderDetailId = null;
+        ui.dossierProvinceId = null;
+        ui.pasteResult = null;
+        render();
+        toast("All data erased.");
+      },
+    }, "Erase All Data"),
+  ));
+  return fragment;
+}
+
+function exportData() {
+  const json = JSON.stringify(store, null, 2);
+  const filename = `war-cabinet-${new Date().toISOString().slice(0, 10)}.warcabinet.json`;
+  if (native.hasNativeHost) {
+    native.exportText(filename, json).then((saved) => toast(saved ? "Exported." : "Export cancelled."))
+      .catch((error) => toast(String(error.message || error)));
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = h("a", { href: url, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("Exported.");
+}
+
+function importData() {
+  if (native.hasNativeHost) {
+    native.importText().then((file) => { if (file) applyImportedText(file.text, `Imported ${file.name}.`); })
+      .catch((error) => toast(String(error.message || error)));
+    return;
+  }
+  const input = h("input", { type: "file", accept: ".json,application/json" });
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    file.text().then((text) => applyImportedText(text)).catch((error) => toast(`Import failed: ${error.message}`));
+  });
+  input.click();
+}
+
+function applyImportedText(text, okMessage) {
+  try {
+    const parsed = JSON.parse(text);
+    if (!parsed || !Array.isArray(parsed.campaigns)) throw new Error("Not a War Cabinet export.");
+    let added = 0;
+    for (const incoming of parsed.campaigns) {
+      const originalId = incoming.id;
+      const originalName = incoming.name ?? "Imported Round";
+      const campaign = { ...incoming };
+      let orders = parsed.orders?.[originalId] ?? [];
+      if (store.campaigns.some((existing) => existing.id === campaign.id)) {
+        campaign.id = engine.newId();
+        campaign.name = `${originalName} (imported)`;
+      }
+      orders = orders.map((order) => ({ ...order, campaignID: campaign.id }));
+      store.campaigns.unshift(campaign);
+      store.orders[campaign.id] = orders;
+      added += 1;
+    }
+    if (parsed.settings && typeof parsed.settings === "object") {
+      store.settings = { ...store.settings, ...parsed.settings };
+    }
+    if (!store.activeCampaignId || !store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
+      store.activeCampaignId = store.campaigns[0]?.id ?? null;
+    }
+    saveStore();
+    ui.orderDetailId = null;
+    ui.dossierProvinceId = null;
+    ui.tab = "command";
+    render();
+    toast(okMessage ?? `Imported ${added} round${added === 1 ? "" : "s"}.`);
+  } catch (error) {
+    toast(`Import failed: ${error.message}`);
+  }
+}
+
+// MARK: - Start
+
+async function init() {
+  try {
+    const versionResponse = await fetch("version.json", { cache: "no-store" });
+    if (versionResponse.ok) {
+      const payload = await versionResponse.json();
+      if (payload?.version) APP_VERSION = String(payload.version);
+    }
+  } catch {}
+  try {
+    const response = await fetch("unit-catalogue.txt");
+    if (response.ok) catalogue = engine.ingestCatalogue(await response.text());
+  } catch {}
+  store = loadStore();
+  if (!store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
+    store.activeCampaignId = store.campaigns[0]?.id ?? null;
+  }
+  render();
+  if (!native.hasNativeHost && "serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+  if (native.hasNativeHost) {
+    native.info().then((info) => {
+      ui.nativeInfo = info;
+      if (ui.tab === "settings") render();
+    }).catch(() => {});
+  }
+  if (catalogue.loadError) toast(`Catalogue: ${catalogue.loadError}`);
+}
+
+// Called by the Windows desktop shell's menu, so File → Export/Backup/Restore
+// act on the page's own store rather than a copy.
+if (typeof window !== "undefined") {
+  window.warCabinetHost = (action) => {
+    if (action === "export") exportData();
+    else if (action === "import") importData();
+    else if (action === "backup") {
+      native.backup(JSON.stringify(store))
+        .then((entry) => { toast(entry?.name ? `Backup written: ${entry.name}` : "Backup written."); })
+        .catch((error) => toast(String(error.message || error)));
+    } else if (action === "restore") {
+      native.restore()
+        .then((file) => { if (file) applyImportedText(file.text, `Restored ${file.name}.`); })
+        .catch((error) => toast(String(error.message || error)));
+    } else if (action === "reload") render();
+  };
+}
+
+init();

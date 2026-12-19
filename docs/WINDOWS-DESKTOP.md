@@ -1,0 +1,104 @@
+# War Cabinet Desktop — the Windows 11 app
+
+The Windows 11 desktop app is the **same web app** as the GitHub Pages PWA
+(`web/`), hosted by a small native shell: a WinForms window with Microsoft's
+WebView2 control. One codebase — interface, engine, data structures, rules —
+so every improvement to the web app reaches both the iPhone PWA and the Windows
+desktop app together.
+
+## Packaging evaluation (done before choosing)
+
+| Approach | Browser engine | Package size | Verdict |
+| --- | --- | --- | --- |
+| Electron | Bundles Chromium + Node (~150 MB unpacked) | ~80–120 MB | Rejected: bundles a second browser engine. |
+| Tauri (Rust) | Uses the WebView2 Runtime included in Windows 11 | ~3–8 MB installer | Smallest, but adds a Rust toolchain and a second build system to this repo. |
+| **C# WinForms + WebView2 (chosen)** | Uses the WebView2 Runtime included in Windows 11 — **no engine bundled** | Self-contained single-file exe ~60–80 MB, installer ~30–40 MB | Reuses this repo's .NET 9, Inno Setup and GitHub Actions pipeline; WinForms is lighter than WPF for a pure host; no runtime to install on the PC. |
+
+The WebView2 Runtime ships with Windows 11, so the app does not bundle a
+browser. The published exe is self-contained (single file, no .NET install
+needed), so the user installs or unzips one thing and double-clicks.
+
+## What the native shell adds over the PWA
+
+- Opens directly — **no PowerShell, no command prompt, no server**. The web
+  files are served to the window from a local virtual host
+  (`https://warcabinet.local`), mapped to the bundled `WebContent/` folder.
+- **Native Save/Open dialogs** for export, import and restore (File menu and
+  the app's own buttons).
+- **Automatic backups**: a timestamped backup is written whenever campaign data
+  changes (and on demand: File → Backup Now), the newest 10 are kept in
+  `%LOCALAPPDATA%\WarCabinet\Desktop\Backups`. **Restore Backup…** rolls the
+  campaign data back to any of them.
+- **Windows OCR**: Intel → Read Screenshot with Windows OCR (or choose a
+  screenshot file through the native dialog) reads text with the built-in
+  `Windows.Media.Ocr` on this PC — free, on-device — and feeds the lines to
+  the shared pasted-text extractor. No iPhone or Live Text needed.
+- Native window with menu, Start Menu entry and desktop shortcut, and an
+  "Open Data Folder" item.
+- Full offline operation: everything is local; nothing leaves the PC.
+
+## Data, version, updates and rollback
+
+- **Data folder:** `%LOCALAPPDATA%\WarCabinet\Desktop`
+  - `WebView2\` — the WebView2 profile, where the app's `localStorage` lives
+    (campaigns, orders, briefings).
+  - `Backups\` — timestamped backups (`auto-…` and `manual-…`), newest 10 kept.
+- **Version:** `web/version.json` is the single source; it is shown in the
+  window title, in About, and in the app's Settings. The installer, the
+  portable zip and the release tag carry the same version.
+- **Updates:** download the newer `WarCabinetDesktopSetup-<version>.exe` from
+  the Releases page and run it — it installs over the old version and keeps
+  your data and backups. Portable users replace `WarCabinetDesktop.exe` and
+  `WebContent/` with the new zip's. The app shows its version and links to
+  the Releases page; it never updates itself silently and needs no network.
+- **Rollback:**
+  - *Data* — Settings → Restore Backup… (or File → Restore Backup…) and pick a
+    timestamped backup. Nothing is deleted first; the restore behaves like an
+    import and keeps the existing round, adding the backup's copy.
+  - *App* — reinstall the previous release's installer or unzip the previous
+    portable edition. Every release stays published under
+    `v<version>-desktop-win11`. Uninstalling never deletes the data folder or
+    backups, so rolling the app back never touches campaign data.
+
+## Install (Windows 11 x64)
+
+1. Open <https://github.com/jkillagen42-cell/war-cabinet-app/releases> and choose
+   the latest `War Cabinet Desktop <version> (Windows 11)` release.
+2. Either download `WarCabinetDesktopSetup-<version>.exe` and run it — the
+   installer creates a Start Menu entry and, if ticked, a desktop shortcut —
+   or unzip `WarCabinet-<version>-desktop-portable-win-x64.zip` and run
+   `WarCabinetDesktop.exe` (keep the `WebContent` folder beside it).
+3. The installer is unsigned, so Windows shows a SmartScreen notice on first
+   run: choose **More info → Run anyway**.
+4. `SHA256SUMS.txt` in the release holds the SHA-256 of the installer and the
+   portable zip. Check a download with:
+
+   ```powershell
+   Get-FileHash .\WarCabinetDesktopSetup-<version>.exe -Algorithm SHA256
+   ```
+
+The app requires Windows 11 x64 and its built-in WebView2 Runtime (present by
+default; if it has been removed, install it free from Microsoft:
+<https://developer.microsoft.com/microsoft-edge/webview2/>).
+
+## Import/export with the iPhone and the native apps
+
+Settings → Export Campaign Data writes one `.warcabinet.json` file; **Import
+Campaign Data** reads one back. The same format is used by the web app on the
+iPhone, the Windows desktop app, and the `CampaignStore` JSON interchange file
+of the native apps, so a round can be carried between them by hand (Files,
+AirDrop, email). It is optional and never required.
+
+## Rebuild locally
+
+```bash
+dotnet publish windows/WarCabinet.Desktop/WarCabinet.Desktop.csproj \
+  -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
+  -p:DebugType=none -o publish-desktop
+```
+
+The `web/` folder is copied into `WebContent/` by the project. CI
+(`.github/workflows/desktop.yml`) runs the web tests first, then publishes,
+zips the portable edition, compiles the Inno Setup installer, and writes
+`SHA256SUMS.txt`.

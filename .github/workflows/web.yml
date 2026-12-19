@@ -1,0 +1,28 @@
+name: Web app tests
+
+# Runs the shared web app's tests: the engine port, the shipped files, the
+# version consistency and the native bridge protocol. The same tests gate the
+# GitHub Pages deployment and the Windows 11 desktop package.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check the shared unit catalogue is byte-identical
+        run: cmp shared/unit-catalogue.txt web/unit-catalogue.txt
+
+      - name: Run the web engine tests
+        run: node web/tests/run.mjs

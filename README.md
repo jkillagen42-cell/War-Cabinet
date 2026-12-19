@@ -1,13 +1,31 @@
 # War Cabinet
 
-A cross-platform strategic command centre for **Call of War**. Two applications share one engine, one unit catalogue and one set of advisor rules:
+A strategic command centre for **Call of War**. Three applications share one engine, one unit catalogue and one set of advisor rules:
 
 | Platform | Folder | Stack |
 | --- | --- | --- |
 | iPhone / iPad | `War Cabinet Mobile/` | SwiftUI, iOS 17+, on-device Vision OCR |
-| Windows 11 x64 | `windows/` | WPF on .NET 9, local Windows OCR |
+| Windows 11 x64 (companion) | `windows/` | WPF on .NET 9, local Windows OCR |
+| Web / PWA + Windows 11 desktop | `web/` | Plain ES-module web app; installable offline PWA on GitHub Pages; the same files hosted by a WinForms + WebView2 shell (`windows/WarCabinet.Desktop/`) |
 
 A deterministic cabinet of eleven generals reads game screenshots, keeps a persistent campaign database, simulates battles, and drafts orders. **Nothing acts on its own.** Every game-changing action waits for the Supreme Commander's approval, and is then carried out by the player through guided steps.
+
+## Install without FreeMilk or a Mac
+
+**Web app (PWA) on iPhone 11 — permanent public URL:**
+
+<https://jkillagen42-cell.github.io/war-cabinet-app/>
+
+Open it in Safari → **Share → Add to Home Screen → Add**. It runs offline
+after the first load; campaign data stays on the phone. No Apple Developer
+account, SideStore, subscription or paid API. See [docs/PWA.md](docs/PWA.md).
+
+**Windows 11 desktop app:** download `WarCabinetDesktopSetup-<version>.exe`
+(installer with Start Menu and desktop shortcut) or the portable zip from the
+[Releases page](https://github.com/jkillagen42-cell/war-cabinet-app/releases) —
+the same web app hosted by a native WebView2 window, with native dialogs,
+backups and Windows OCR. See [docs/WINDOWS-DESKTOP.md](docs/WINDOWS-DESKTOP.md).
+
 
 ## Why guided execution, not automation
 
@@ -21,22 +39,32 @@ There is no authorised programmatic interface to Call of War. `api.callofwar.com
 
 ```
 shared/                     Unit catalogue + golden parity corpus
+web/                        Shared web app: engine, UI, service worker, tests (PWA + Windows desktop)
 War Cabinet Mobile/         SwiftUI iPhone app
 War Cabinet MobileTests/    XCTest suite
-windows/                    Windows 11 companion (WPF)
+windows/                    Windows 11 companion (WPF) and desktop host (WinForms + WebView2)
   WarCabinet.Core/          Platform-independent engine (tested on any OS)
   WarCabinet.App/           WPF shell — Windows-only
+  WarCabinet.Desktop/       WebView2 shell hosting web/ — Windows-only
   WarCabinet.Core.Tests/    xUnit regression + parity suite
-tools/                      Catalogue generator, verification harness
-docs/                       Research, checkpoint, limitations, install, parity
-.github/workflows/          iOS IPA build, Windows build + release
+tools/                      Catalogue generator, verification harness, publish_web.sh
+docs/                       Research, checkpoint, limitations, install, parity, PWA, desktop
+.github/workflows/          iOS IPA build, Windows build + release, web tests, Pages deploy, desktop build
 ```
 
 ## Building
 
-**iPhone:** `docs/INSTALL.md` — cloud build produces an unsigned IPA; SideStore/AltStore signs it on-device.
+**Web app / PWA:** the static app in `web/` is deployed to GitHub Pages by
+`.github/workflows/pages.yml` on every push to `main` and on a published
+release. Tests: `node web/tests/run.mjs`. See [docs/PWA.md](docs/PWA.md).
 
-**Windows:** `dotnet build windows/WarCabinet.sln -c Release` on Windows, or use the released installer from the Releases page. See `docs/WINDOWS.md`.
+**Windows 11 desktop app:** `dotnet publish windows/WarCabinet.Desktop` (see
+[docs/WINDOWS-DESKTOP.md](docs/WINDOWS-DESKTOP.md)); the installer and portable
+edition are built by `.github/workflows/desktop.yml`.
+
+**iPhone (native):** `docs/INSTALL.md` — cloud build produces an unsigned IPA; SideStore/AltStore signs it on-device.
+
+**Windows (companion):** `dotnet build windows/WarCabinet.sln -c Release` on Windows, or use the released installer from the Releases page. See `docs/WINDOWS.md`.
 
 ## Status
 

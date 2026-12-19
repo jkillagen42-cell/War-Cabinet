@@ -1,0 +1,497 @@
+// War Cabinet web tests
+//
+// Dependency-free Node checks on the shared web engine and its shipped files,
+// run on every push and before every deployment and desktop package. All data
+// here is synthetic: no campaign or intelligence record from a real game is in
+// this repository. Usage: node tests/run.mjs
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as engine from "../engine.js";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+let checks = 0;
+const failures = [];
+function check(condition, message) {
+  checks += 1;
+  if (!condition) failures.push(message ?? `check ${checks}`);
+}
+function section(name) { console.log(`• ${name}`); }
+
+function makeArmy(name, units, doctrine = "Allies", terrain = "plains", core = false, fortification = 0) {
+  return {
+    name, doctrine, terrain, inCoreProvince: core, fortificationReduction: fortification,
+    units: units.map(([unit, level, count]) => ({ id: engine.newId(), unit, level, count, healthFraction: 1 })),
+  };
+}
+
+function makeOrder(key, department, status, extra = {}) {
+  return {
+    id: engine.newId(), campaignID: null, dedupeKey: key, title: `T-${key}`, department,
+    objective: `Objective ${key}`, affectedTargets: [], requiredResources: {}, estimatedMinutes: 0,
+    expectedBenefit: "", risk: "", confidence: 0.6, reasoning: "Reasoning", evidence: [],
+    status, createdAt: new Date().toISOString(), expiresAt: null, decidedAt: null,
+    commanderNote: null, guidedSteps: [], completedAt: null, failureReason: null, outcome: null,
+    ...extra,
+  };
+}
+
+function makeCampaign(name = "Test Round") {
+  return {
+    id: engine.newId(), name,
+    nation: { name: "Unnamed Nation", doctrine: "Allies", dayOfGame: 10, victoryPoints: 0, provinceCount: 0, isPremium: false },
+    createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    provinces: [], armies: [], intel: [], economy: null, production: [],
+    research: [], diplomacy: [], market: [], objectives: [], lastCollection: null, briefing: null,
+  };
+}
+
+// MARK: Shipped files
+
+section("Shipped files");
+const version = JSON.parse(fs.readFileSync(path.join(root, "version.json"), "utf8")).version;
+const sw = fs.readFileSync(path.join(root, "sw.js"), "utf8");
+const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.webmanifest"), "utf8"));
+const packageJson = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+const indexHtml = fs.readFileSync(path.join(root, "index.html"), "utf8");
+check(/\d+\.\d+\.\d+/.test(version), "version.json carries a version");
+check(sw.includes(`const VERSION = "${version}"`), "service worker version matches version.json");
+check(packageJson.version === version, "package.json version matches version.json");
+check(manifest.display === "standalone", "manifest is standalone");
+check(manifest.start_url === "./index.html", "manifest start_url is the app shell");
+check(manifest.icons.some((icon) => icon.src.endsWith("icon-192.png")), "manifest lists the 192 icon");
+check(manifest.icons.some((icon) => icon.src.endsWith("icon-512.png")), "manifest lists the 512 icon");
+check(indexHtml.includes('rel="manifest"'), "index links the manifest");
+check(indexHtml.includes("apple-touch-icon"), "index links the Apple touch icon");
+check(indexHtml.includes('type="module"'), "index loads the app as a module");
+check(sw.includes("./engine.js") && sw.includes("./unit-catalogue.txt") && sw.includes("./native.js"), "service worker caches the shell and catalogue");
+const shipped = fs.readdirSync(root).filter((name) => name !== "tests" && !name.startsWith("."));
+const forbidden = shipped.filter((name) => /\.env|secret|private|key|ENCRYPTED|\.pem|\.p12/i.test(name));
+check(forbidden.length === 0, `no credential-looking files are shipped: ${forbidden.join(", ")}`);
+
+// MARK: Catalogue
+
+section("Catalogue");
+const catalogue = engine.ingestCatalogue(fs.readFileSync(path.join(root, "unit-catalogue.txt"), "utf8"));
+check(catalogue.loadError === null, `catalogue loads: ${catalogue.loadError}`);
+check(catalogue.records.length === 174, `174 records expected, got ${catalogue.records.length}`);
+check(catalogue.unitNames.length === 38, `38 unit types expected, got ${catalogue.unitNames.length}`);
+for (const category of engine.CATEGORIES) check(catalogue.unitNamesIn(category).length > 0, `no units in ${category}`);
+check(engine.DOCTRINES.length === 4, "four doctrines");
+
+let resolved = 0;
+for (const unit of catalogue.unitNames) {
+  for (const level of catalogue.describedLevels(unit)) {
+    for (const doctrine of engine.DOCTRINES) {
+      const lookup = catalogue.resolve(unit, level, doctrine);
+      if (lookup.kind !== "found") { check(false, `unresolved ${doctrine}|${unit}|${level}`); continue; }
+      resolved += 1;
+      const record = lookup.record;
+      check(record.hitpoints > 0, `no hp ${doctrine}|${unit}|${level}`);
+      if (doctrine === "Allies") check(record.provenance === "observed", `Allies must be observed: ${unit} L${level}`);
+      else check(record.provenance === "estimated", `derived doctrines must be estimated: ${doctrine} ${unit}`);
+    }
+  }
+}
+check(resolved === 696, `696 combinations expected, got ${resolved}`);
+
+let monotonic = true;
+for (const unit of catalogue.unitNames) {
+  const levels = catalogue.describedLevels(unit);
+  const records = levels.map((level) => catalogue.record(unit, level, "Allies"));
+  for (let i = 1; i < records.length; i += 1) {
+    if (records[i].hitpoints < records[i - 1].hitpoints) monotonic = false;
+  }
+}
+check(monotonic, "hitpoints never fall as level rises");
+for (const record of catalogue.records) {
+  let total = 0;
+  for (const armor of engine.ARMOR_CLASSES) total += engine.attackAgainst(record, armor);
+  check(total > 0, `record without attack ${record.genericName} L${record.level}`);
+}
+check(catalogue.categoryOf("Infantry") === "Infantry", "category lookup infantry");
+check(catalogue.categoryOf("Heavy Tank") === "Tanks", "category lookup tanks");
+check(catalogue.categoryOf("Interceptor") === "Aircraft", "category lookup aircraft");
+check(catalogue.categoryOf("Not A Unit") === null, "category lookup unknown");
+check(catalogue.resolve("Nonexistent Tank", 1, "Allies").kind === "unknownUnit", "unknown unit is reported");
+check(catalogue.resolve("Infantry", 99, "Allies").kind === "levelNotPublished", "unpublished level is reported");
+check(engine.scaleBy(100, -30) === 70, "scale -30%");
+check(engine.scaleBy(100, 15) === 115, "scale +15%");
+
+// MARK: Combat engine
+
+section("Combat engine");
+{
+  const army = makeArmy("A", [["Infantry", 3, 10]]);
+  const result = engine.resolveBattle(army, army, "mutual", 42n, 400, catalogue);
+  check(result.exchangeCount > 0, "exchanges should be positive");
+  check(result.rounds.length === result.exchangeCount, "rounds match exchanges");
+}
+{
+  const attacker = makeArmy("A", [["Infantry", 4, 10]]);
+  const defender = makeArmy("D", [["Militia", 2, 8]]);
+  const a = engine.resolveBattle(attacker, defender, "mutual", 7n, 400, catalogue);
+  const b = engine.resolveBattle(attacker, defender, "mutual", 7n, 400, catalogue);
+  check(a.exchangeCount === b.exchangeCount, "seeded runs match");
+  check(JSON.stringify(a.attackerAfter.counts) === JSON.stringify(b.attackerAfter.counts), "seeded attacker counts");
+  check(JSON.stringify(a.defenderAfter.counts) === JSON.stringify(b.defenderAfter.counts), "seeded defender counts");
+}
+{
+  const outcomes = new Set();
+  for (let seed = 1; seed <= 20; seed += 1) {
+    const attacker = makeArmy("A", [["Infantry", 4, 20]]);
+    const defender = makeArmy("D", [["Infantry", 4, 20]]);
+    const result = engine.resolveBattle(attacker, defender, "mutual", BigInt(seed), 400, catalogue);
+    outcomes.add(`${result.attackerAfter.counts.join()}-${result.defenderAfter.counts.join()}`);
+  }
+  check(outcomes.size > 1, "the ±20% roll varies outcomes across seeds");
+}
+{
+  let wins = 0;
+  for (let seed = 1; seed <= 10; seed += 1) {
+    const attacker = makeArmy("A", [["Heavy Tank", 4, 40]]);
+    const defender = makeArmy("D", [["Militia", 1, 2]]);
+    if (engine.resolveBattle(attacker, defender, "mutual", BigInt(seed), 400, catalogue).attackerWon) wins += 1;
+  }
+  check(wins >= 9, `40 heavy tanks should beat 2 militia (wins: ${wins})`);
+}
+{
+  let losses = 0;
+  for (let seed = 1; seed <= 10; seed += 1) {
+    const attacker = makeArmy("A", [["Militia", 1, 2]]);
+    const defender = makeArmy("D", [["Heavy Tank", 4, 40]]);
+    if (!engine.resolveBattle(attacker, defender, "mutual", BigInt(seed), 400, catalogue).attackerWon) losses += 1;
+  }
+  check(losses >= 9, `2 militia should lose to 40 heavy tanks (losses: ${losses})`);
+}
+{
+  const attacker = makeArmy("A", [["Heavy Tank", 4, 20]]);
+  const openDefender = makeArmy("D", [["Infantry", 3, 20]]);
+  const fortified = makeArmy("D", [["Infantry", 3, 20]], "Allies", "plains", false, 0.5);
+  let openLosses = 0;
+  let fortifiedLosses = 0;
+  for (let seed = 1; seed <= 20; seed += 1) {
+    const a = engine.resolveBattle(attacker, openDefender, "attackerOnly", BigInt(seed), 400, catalogue);
+    const b = engine.resolveBattle(attacker, fortified, "attackerOnly", BigInt(seed), 400, catalogue);
+    openLosses += engine.totalUnitsOf(a.defenderBefore) - engine.totalUnitsOf(a.defenderAfter);
+    fortifiedLosses += engine.totalUnitsOf(b.defenderBefore) - engine.totalUnitsOf(b.defenderAfter);
+  }
+  check(fortifiedLosses <= openLosses, `fortification reduces losses (${fortifiedLosses} vs ${openLosses})`);
+}
+check(engine.stanceIntervalMinutes("airPatrol") === 15, "air patrol 15 minute intervals");
+check(engine.stanceIntervalMinutes("mutual") === 30, "mutual 30 minute intervals");
+check(engine.stanceDamageMultiplier("airPatrol") === 0.5, "air patrol halves damage");
+check(engine.healthEfficiency(1.0) === 1.0, "health efficiency at full");
+check(Math.abs(engine.healthEfficiency(0.0) - 0.2) < 1e-9, "health efficiency at zero");
+check(Math.abs(engine.healthEfficiency(0.5) - 0.6) < 1e-9, "health efficiency at half");
+{
+  const plain = engine.potentialFor(makeArmy("A", [["Infantry", 4, 10]]), catalogue);
+  const core = engine.potentialFor(makeArmy("A", [["Infantry", 4, 10]], "Allies", "plains", true), catalogue);
+  check(core.attack.Unarmored > plain.attack.Unarmored, "core province raises damage potential");
+  const big = engine.potentialFor(makeArmy("A", [["Infantry", 3, 30]]), catalogue);
+  const small = engine.potentialFor(makeArmy("A", [["Infantry", 3, 10]]), catalogue);
+  check(big.attackEfficiency.Unarmored < 0.5, "30 units below full efficiency");
+  check(Math.abs(small.attackEfficiency.Unarmored - 1.0) < 1e-9, "10 units at full efficiency");
+  const uniform = engine.potentialFor(makeArmy("A", [["Infantry", 3, 30]]), catalogue);
+  const mixed = engine.potentialFor(makeArmy("A", [["Infantry", 3, 10], ["Light Tank", 3, 10], ["Anti Tank", 3, 10]]), catalogue);
+  check(mixed.attackEfficiency.Unarmored > uniform.attackEfficiency.Unarmored, "mixed composition raises efficiency");
+}
+{
+  const army = makeArmy("A", [["Infantry", 3, 10], ["Light Tank", 3, 10], ["Heavy Tank", 3, 5]]);
+  const state = engine.initialState(army, catalogue);
+  const composition = engine.compositionOf(state, army, catalogue);
+  const sum = Object.values(composition).reduce((total, share) => total + share, 0);
+  check(Math.abs(sum - 1) < 1e-9, "composition shares sum to 1");
+  check(composition.Unarmored !== undefined && composition.LightArmor !== undefined && composition.HeavyArmor !== undefined, "composition classes present");
+}
+{
+  const random = new engine.SeededRandom(0x1234_5678);
+  let inRange = true;
+  for (let i = 0; i < 100; i += 1) { const value = random.unit(); if (value < 0 || value >= 1) inRange = false; }
+  check(inRange, "seeded random stays in range");
+  const a = new engine.SeededRandom(99);
+  const b = new engine.SeededRandom(99);
+  let same = true;
+  for (let i = 0; i < 50; i += 1) if (a.next() !== b.next()) same = false;
+  check(same, "seeded random is reproducible");
+}
+
+// MARK: Simulation
+
+section("Simulation");
+{
+  const result = engine.simulate(makeArmy("A", [["Infantry", 3, 20]]), makeArmy("D", [["Infantry", 3, 10]]), "mutual", 100, 0x5EEDn, catalogue);
+  check(result.iterations === 100, "iteration count");
+  const total = result.winProbability + result.lossProbability + result.drawProbability;
+  check(Math.abs(total - 1) < 0.02, `probabilities sum to 1, got ${total}`);
+}
+{
+  const a = engine.simulate(makeArmy("A", [["Infantry", 3, 15]]), makeArmy("D", [["Militia", 2, 10]]), "mutual", 50, 99n, catalogue);
+  const b = engine.simulate(makeArmy("A", [["Infantry", 3, 15]]), makeArmy("D", [["Militia", 2, 10]]), "mutual", 50, 99n, catalogue);
+  check(a.attackerWins === b.attackerWins, "simulation reproducible");
+}
+{
+  const strong = engine.simulate(makeArmy("A", [["Heavy Tank", 4, 30]]), makeArmy("D", [["Infantry", 1, 5]]), "mutual", 100, 0x5EEDn, catalogue);
+  check(strong.winProbability > 0.9, `strong army should win (${strong.winProbability})`);
+  const weak = engine.simulate(makeArmy("A", [["Militia", 1, 3]]), makeArmy("D", [["Heavy Tank", 4, 30]]), "mutual", 100, 0x5EEDn, catalogue);
+  check(weak.winProbability < 0.1, `weak army should lose (${weak.winProbability})`);
+  check(!engine.verdictFor(weak.winProbability).toLowerCase().includes("guarantee"), "verdict never claims certainty");
+  check(engine.certaintyNote(strong.winProbability).length > 0, "certainty note is present");
+}
+{
+  const defender = makeArmy("D", [["Infantry", 3, 10]]);
+  const candidates = [makeArmy("weak", [["Militia", 1, 5]]), makeArmy("strong", [["Heavy Tank", 4, 20]])];
+  const ranked = engine.compareCompositions(candidates, defender, "mutual", 60, 0x5EEDn, catalogue);
+  check(ranked.length === 2, "comparison keeps every candidate");
+  check(ranked[0].army.name === "strong", "comparison ranks by win probability");
+  check(ranked[0].result.winProbability >= ranked[1].result.winProbability, "ranked descending");
+  const ties = engine.compareCompositions([makeArmy("first", [["Infantry", 3, 10]]), makeArmy("second", [["Infantry", 3, 10]])], defender, "mutual", 30, 0x5EEDn, catalogue);
+  check(ties[0].army.name === "first", "ties keep the candidates' own order");
+  const again = engine.compareCompositions(candidates, defender, "mutual", 60, 0x5EEDn, catalogue);
+  check(again[0].result.winProbability === ranked[0].result.winProbability, "comparison is reproducible at the same seed");
+}
+
+// MARK: Classification and extraction
+
+section("Classification and extraction");
+check(engine.classifyPanel(["Food", "Goods", "Metal", "Oil", "Rare Materials", "Manpower"]).kind === "Resource Bar", "resource bar");
+check(engine.classifyPanel(["Damage Potential", "Damage Efficiency", "Protection", "Vs Unarmored", "Vs Heavy Armor"]).kind === "Army Info", "army info");
+check(engine.classifyPanel(["Espionage", "Spies", "Agents", "Report"]).kind === "Espionage Report", "espionage");
+check(engine.classifyPanel(["Diplomacy", "Coalition", "Right of Way", "Shared Intelligence"]).kind === "Diplomacy", "diplomacy");
+check(engine.classifyPanel(["Research", "Technology", "Blueprint", "Day of Availability"]).kind === "Research", "research");
+check(engine.classifyPanel(["Market", "Offer", "Sell", "Buy", "Price"]).kind === "Market", "market");
+check(engine.classifyPanel(["hello world", "nothing relevant here"]).kind === "Unrecognised", "unknown content");
+check(engine.classifyPanel([]).kind === "Unrecognised", "empty text");
+check(engine.parseCompactNumber("12") === 12, "parse 12");
+check(engine.parseCompactNumber("1.2k") === 1200, "parse 1.2k");
+check(engine.parseCompactNumber("1,200") === 1200, "parse 1,200");
+check(engine.parseCompactNumber("abc") === null, "parse abc");
+check(JSON.stringify(engine.extractIntegers("L2 8")) === "[2,8]", "extract integers");
+check(engine.firstPercentage("62%") === 62, "percentage");
+check(engine.firstPercentage("62") === null, "a number without % is not a percentage");
+check(engine.parseDurationIn("2h 30m") === 9000, "duration 2h 30m");
+check(engine.parseDurationIn("45m") === 2700, "duration 45m");
+check(engine.parseDurationIn("nothing") === null, "duration none");
+{
+  const result = engine.extract(["Food", "1.2k", "Goods", "800", "Metal", "500"], "Resource Bar", "Allies", Date.now(), catalogue);
+  check(result.economy && result.economy.stock.food === 1200 && result.economy.stock.goods === 800, "resource bar economy");
+  check(result.economy.provenance === "observed", "resource bar provenance");
+}
+{
+  const result = engine.extract(["Food", "Goods"], "Resource Bar", "Allies", Date.now(), catalogue);
+  check(result.economy === null && result.unreadableFields.length > 0, "resource bar without figures records nothing");
+}
+{
+  const result = engine.extract(["Infantry", "12", "Light Tank", "8"], "Army Composition", "Allies", Date.now(), catalogue);
+  check(result.armies.length === 1, "army panel records one army");
+  const units = result.armies[0].units;
+  check(units.length === 2 && units.some((unit) => unit.unit === "Infantry" && unit.count === 12), "army units and counts");
+}
+{
+  const result = engine.extract(["Infantry", "Light Tank"], "Army Composition", "Allies", Date.now(), catalogue);
+  check(result.armies.length === 0, "army without counts records nothing");
+}
+{
+  const withMorale = engine.extract(["Bavaria", "Morale", "62%"], "Province", "Allies", Date.now(), catalogue);
+  check(withMorale.provinces.length === 1 && withMorale.provinces[0].morale === 62, "province morale");
+  const without = engine.extract(["Bavaria", "Some text"], "Province", "Allies", Date.now(), catalogue);
+  check(without.provinces.length === 0 && without.unreadableFields.length > 0, "province without morale is not invented");
+}
+{
+  const result = engine.extract(["Infantry", "Level 3", "Day of availability 12", "f1200,o800"], "Research", "Allies", Date.now(), catalogue);
+  check(result.research.length === 1 && result.research[0].level === 3 && result.research[0].dayOfAvailability === 12, "research entry");
+  check(result.research[0].cost.food === 1200 && result.research[0].cost.oil === 800, "research cost");
+  const missingDay = engine.extract(["Infantry", "Level 3", "f1200,o800"], "Research", "Allies", Date.now(), catalogue);
+  check(missingDay.research.length === 0 && missingDay.unreadableFields.some((field) => field.includes("day of availability")), "research without day is reported");
+  const missingCost = engine.extract(["Infantry", "Level 3", "Day of availability 12"], "Research", "Allies", Date.now(), catalogue);
+  check(missingCost.research.length === 0 && missingCost.unreadableFields.some((field) => field.includes("cost")), "research without cost is reported");
+}
+{
+  const result = engine.extract(["Germany", "War", "France", "Coalition", "Italy", "Shared Intelligence"], "Diplomacy", "Allies", Date.now(), catalogue);
+  check(result.diplomacy.length === 3, "diplomacy entries recorded");
+  check(result.diplomacy.some((entry) => entry.nation === "Germany" && entry.relation === "War"), "war recorded");
+  check(result.diplomacy.some((entry) => entry.nation === "France" && entry.relation === "Coalition"), "coalition recorded");
+  const lonely = engine.extract(["War"], "Diplomacy", "Allies", Date.now(), catalogue);
+  check(lonely.diplomacy.length === 0 && lonely.unreadableFields.length > 0, "relation without a nation is not guessed");
+}
+{
+  const result = engine.extract(["Food", "10,000", "1,200", "Buy"], "Market", "Allies", Date.now(), catalogue);
+  check(result.market.length === 1 && result.market[0].resource === "food" && result.market[0].quantity === 10000 && result.market[0].price === 1200 && result.market[0].direction === "Buy", "market offer");
+  const noPrice = engine.extract(["Food", "10,000", "Buy"], "Market", "Allies", Date.now(), catalogue);
+  check(noPrice.market.length === 0 && noPrice.unreadableFields.some((field) => field.includes("price")), "market offer without a price is reported");
+  const inline = engine.extract(["Sell 10,000 Food for 1,200 Money"], "Market", "Allies", Date.now(), catalogue);
+  check(inline.market.length === 1 && inline.market[0].direction === "Sell" && inline.market[0].quantity === 10000 && inline.market[0].price === 1200, "inline market row");
+}
+{
+  const result = engine.extract(["Market", "Offer", "Sell", "Buy", "Price"], "Market", "Allies", Date.now(), catalogue);
+  check(result.market.length === 0 && result.isEmpty && result.unreadableFields.length > 0, "market with no offers records nothing");
+}
+
+// MARK: Advisors, cabinet, ranking
+
+section("Advisors and cabinet");
+function sampleCampaign() {
+  const campaign = makeCampaign();
+  campaign.provinces = [
+    { id: engine.newId(), name: "Bavaria", isCapital: true, isUrban: true, morale: 62, produces: "food", terrain: "plains", buildings: [], isOwned: true, provenance: "observed", observedAt: new Date().toISOString() },
+    { id: engine.newId(), name: "Saxony", isCapital: false, isUrban: true, morale: 30, produces: "metal", terrain: "urban", buildings: [], isOwned: true, provenance: "observed", observedAt: new Date().toISOString() },
+  ];
+  campaign.armies = [
+    { id: engine.newId(), name: "1st Army", owner: "Me", doctrine: "Allies", isFriendly: true, units: [{ id: engine.newId(), unit: "Infantry", level: 2, count: 10, healthFraction: 1 }], terrain: "plains", provinceName: "Saxony", destination: null, arrivalAt: null, provenance: "observed", observedAt: new Date().toISOString() },
+  ];
+  return campaign;
+}
+{
+  const briefing = engine.Cabinet.convene(sampleCampaign(), Date.now(), catalogue);
+  check(briefing.findings.length > 0, "cabinet produces findings");
+  check(briefing.findings.some((finding) => finding.title.includes("Saxony") && finding.title.toLowerCase().includes("morale")), "critical morale is flagged");
+  check(briefing.findings.some((finding) => finding.department === "Diplomacy"), "diplomacy reports");
+  check(briefing.evidenceQuality.observed > 0, "evidence quality counted");
+  check(briefing.nationalStatus === "critical" || briefing.nationalStatus === "caution", "national status reflects the worst finding");
+  const settings = { emergencyStopEngaged: true, orderExpiryMinutes: 480 };
+  check(engine.Cabinet.draftOrders(briefing, [], settings, Date.now()).length === 0, "emergency stop drafts no orders");
+  const drafted = engine.Cabinet.draftOrders(briefing, [], { emergencyStopEngaged: false, orderExpiryMinutes: 480 }, Date.now());
+  check(drafted.length > 0, "drafting produces orders");
+  for (const order of drafted) {
+    check(order.objective.length > 0 && order.reasoning.length > 0 && order.risk.length > 0, `${order.title} has every field`);
+    check(order.guidedSteps.length > 0, `${order.title} has guided steps`);
+    check(order.expiresAt !== null, `${order.title} has an expiry`);
+    check(order.status === "Pending", `${order.title} is pending`);
+  }
+  check(engine.Cabinet.draftOrders(briefing, drafted, { emergencyStopEngaged: false, orderExpiryMinutes: 480 }, Date.now()).length === 0, "re-running the cabinet duplicates nothing");
+  drafted[0].status = "Rejected";
+  check(engine.Cabinet.draftOrders(briefing, drafted, { emergencyStopEngaged: false, orderExpiryMinutes: 480 }, Date.now()).some((order) => order.dedupeKey === drafted[0].dedupeKey), "a rejected action may be proposed again");
+}
+{
+  const empty = engine.Cabinet.convene(makeCampaign("Empty"), Date.now(), catalogue);
+  check(empty.findings.length > 0, "even an empty campaign is briefed");
+  for (const conflict of empty.conflicts) check(conflict.departments.length >= 2 && conflict.resolution.length > 0, "conflict is complete");
+}
+
+// MARK: Ranking, outcomes, digest, dossier
+
+section("Ranking, outcomes, digest and dossier");
+{
+  const history = new engine.DecisionHistory([
+    makeOrder("a", "Army Command", "Approved"), makeOrder("a", "Army Command", "Approved"),
+    makeOrder("b", "Army Command", "Rejected"), makeOrder("c", "Air Command", "Failed"),
+    makeOrder("d", "Naval Command", "Pending"), makeOrder("e", "Naval Command", "Completed"),
+    makeOrder("f", "Naval Command", "Expired"),
+  ]);
+  check(history.tallyForAction("a").approved === 2, "history counts approvals by action");
+  check(history.tallyForAction("b").rejected === 1, "history counts rejections by action");
+  check(history.tallyForAction("d").total === 0, "pending is not a decision");
+  check(history.tallyForDepartment("Army Command").total === 3, "history counts by department");
+}
+{
+  const history = new engine.DecisionHistory([
+    makeOrder("a", "Army Command", "Approved", { dedupeKey: "a" }),
+    makeOrder("a", "Army Command", "Approved", { dedupeKey: "a" }),
+    makeOrder("a", "Army Command", "Approved", { dedupeKey: "a" }),
+    makeOrder("a", "Army Command", "Approved", { dedupeKey: "a" }),
+  ]);
+  check(engine.DecisionRanking.confidence(1.0, "a", "Army Command", history) === 1.0, "confidence clamped at one");
+  check(engine.DecisionRanking.confidence(0.0, "z", "Naval Command", history) === 0.0, "confidence clamped at zero");
+}
+{
+  const history = new engine.DecisionHistory([
+    makeOrder("c", "Army Command", "Completed", { outcome: "Achieved" }),
+    makeOrder("e", "Air Command", "Completed", { outcome: "Unknown" }),
+    makeOrder("f", "Air Command", "Completed", { outcome: null }),
+  ]);
+  check(history.outcomesFor("Army Command").achieved === 1 && history.outcomesFor("Army Command").missed === 0, "achieved outcome counted");
+  check(history.outcomesFor("Air Command").total === 0, "unknown and missing outcomes count neither way");
+  const achieved = engine.DecisionRanking.adjustment("a", "Army Command", history);
+  const unknown = engine.DecisionRanking.adjustment("b", "Air Command", history);
+  check(achieved > unknown, "achieved advice outweighs unjudged advice");
+}
+{
+  const campaign = sampleCampaign();
+  campaign.lastCollection = { startedAt: new Date(Date.now() - 4000_000).toISOString(), endedAt: new Date(Date.now() - 3600_000).toISOString(), framesRead: 3, framesUnreadable: 0, recordsCreated: 2, recordsUpdated: 0 };
+  const briefing = engine.Cabinet.convene(campaign, Date.now(), catalogue);
+  campaign.briefing = briefing;
+  const orders = [
+    makeOrder("p", "Army Command", "Pending", { affectedTargets: ["Saxony"] }),
+    makeOrder("c", "Army Command", "Completed"),
+    makeOrder("r", "Air Command", "Rejected"),
+    makeOrder("f", "Industry", "Failed"),
+  ];
+  const digest = engine.buildDigest(campaign, orders, briefing);
+  check(digest.approved === 1 && digest.rejected === 1 && digest.failed === 1, "digest counts decisions");
+  check(digest.departments.length === 3 && digest.departments[0].department === "Army Command", "digest ranks departments");
+  check(digest.openOrders.length === 1 && digest.openOrders[0].dedupeKey === "p", "digest lists open orders only");
+  check(digest.provincesNeedingAttention.length === 1 && digest.provincesNeedingAttention[0].name === "Saxony", "digest lists provinces needing attention");
+  check(digest.lastBriefing === briefing.generatedAt && digest.lastCollection !== null, "digest carries freshness");
+  const dossier = engine.buildDossier(campaign.provinces[1], orders, briefing);
+  check(dossier.province.name === "Saxony" && dossier.openOrders.length === 1, "dossier names the open orders that touch the province");
+  check(dossier.findings.length > 0, "dossier carries the briefing findings that name the province");
+  check(dossier.briefingAt === briefing.generatedAt, "dossier carries the briefing time");
+  const bare = engine.buildDossier({ id: engine.newId(), name: "Nowhere", morale: 80, buildings: [], isOwned: true, provenance: "observed", terrain: "plains", observedAt: new Date().toISOString() }, [], null);
+  check(bare.briefingAt === null && bare.findings.length === 0 && bare.openOrders.length === 0, "dossier without a briefing is honest");
+}
+{
+  const marketCampaign = sampleCampaign();
+  marketCampaign.provinces[0].morale = 80;
+  marketCampaign.provinces[1].morale = 80;
+  marketCampaign.economy = { stock: { food: 400, goods: 9000, metal: 9000, oil: 9000, rareMaterials: 9000 }, hourlyIncome: { food: 100, goods: 100, metal: 100, oil: 100, rareMaterials: 100 }, provenance: "observed", observedAt: new Date().toISOString() };
+  marketCampaign.market = [
+    { id: engine.newId(), resource: "food", quantity: 10000, price: 1200, direction: "Buy", provenance: "observed", observedAt: new Date().toISOString() },
+    { id: engine.newId(), resource: "metal", quantity: 5000, price: 900, direction: "Sell", provenance: "observed", observedAt: new Date().toISOString() },
+  ];
+  const production = engine.ProductionAdvisor.findings(marketCampaign, catalogue, Date.now());
+  check(production.some((finding) => finding.title.includes("Buy Food on the market") && finding.proposal && finding.proposal.dedupeKey === "market.buy.food"), "production advises buying from a real offer");
+  const logistics = engine.LogisticsAdvisor.findings(marketCampaign, Date.now());
+  check(logistics.some((finding) => finding.title.includes("Sell surplus Metal on the market") && finding.proposal && finding.proposal.dedupeKey === "market.sell.metal"), "logistics advises selling from a real offer");
+  const emptyMarket = { ...marketCampaign, market: [] };
+  check(!engine.ProductionAdvisor.findings(emptyMarket, catalogue, Date.now()).some((finding) => finding.title.includes("market")), "no market offers means no market advice");
+}
+{
+  const campaign = makeCampaign("Dossier Round");
+  const province = { id: engine.newId(), name: "Bavaria", isCapital: false, isUrban: true, morale: 62, produces: "metal", terrain: "plains", buildings: [{ id: engine.newId(), name: "Industry", level: 2, maxLevel: 5 }], isOwned: true, provenance: "observed", observedAt: new Date().toISOString() };
+  campaign.provinces = [province];
+  const cited = { id: engine.newId(), department: "Industry", title: "Industry at level 2", detail: "A building in a province.", severity: "caution", confidence: 0.7, evidence: [province.id], proposal: null };
+  const named = { id: engine.newId(), department: "Army Command", title: "Capital Bavaria appears ungarrisoned", detail: "No friendly army.", severity: "caution", confidence: 0.55, evidence: [], proposal: null };
+  const other = { id: engine.newId(), department: "Research", title: "Infantry is still at level 2", detail: "Research is available.", severity: "caution", confidence: 0.7, evidence: [], proposal: null };
+  const briefing = { id: engine.newId(), campaignID: campaign.id, generatedAt: new Date().toISOString(), findings: [cited, named, other], conflicts: [], priorities: [], nationalStatus: "caution", evidenceQuality: { observed: 1, estimated: 0, unreadable: 0, total: 1, summary: "1 observed · 0 estimated" } };
+  const dossier = engine.buildDossier(province, [], briefing);
+  check(dossier.findings.length === 2, "dossier names findings by evidence or name");
+  check(dossier.findings.some((finding) => finding.title.includes("Industry at level 2")) && dossier.findings.some((finding) => finding.title.includes("ungarrisoned")), "dossier keeps the matching findings");
+  check(dossier.buildings.length === 1 && dossier.buildings[0].level === 2, "dossier lists buildings with levels");
+}
+
+// MARK: Native bridge protocol
+
+section("Native bridge protocol");
+{
+  const sent = [];
+  let listener = null;
+  globalThis.window = {
+    chrome: {
+      webview: {
+        postMessage(message) {
+          sent.push(JSON.parse(message));
+          queueMicrotask(() => listener({ data: JSON.stringify({ id: sent[sent.length - 1].id, result: { ok: true } }) }));
+        },
+        addEventListener(type, callback) { if (type === "message") listener = callback; },
+      },
+    },
+  };
+  const nativeModule = await import("../native.js");
+  check(nativeModule.native.hasNativeHost === true, "native host detected when chrome.webview is present");
+  const result = await nativeModule.native.exportText("test.json", "{}");
+  check(result.ok === true, "bridge resolves with the host's answer");
+  check(sent.length === 1 && sent[0].type === "export" && sent[0].suggestedName === "test.json" && sent[0].text === "{}", "export message carries name and text");
+  delete globalThis.window;
+  const browserModule = await import("../native.js?browser=1");
+  check(browserModule.native.hasNativeHost === false, "no native host in the browser");
+}
+
+console.log("");
+if (failures.length === 0) console.log(`PASS ${checks} checks`);
+else {
+  for (const failure of failures) console.log(`  FAIL: ${failure}`);
+  console.log(`${failures.length} of ${checks} checks failed`);
+  process.exitCode = 1;
+}

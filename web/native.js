@@ -1,0 +1,64 @@
+// War Cabinet native bridge
+//
+// The same web app runs in Safari (PWA) and inside the Windows 11 desktop
+// shell. When the shell is present it injects `window.chrome.webview`, and
+// this module exposes a small promise-based API over it. In the browser it
+// reports itself unavailable and the app uses plain downloads and file picks.
+
+const webview = typeof window !== "undefined" ? window.chrome?.webview : undefined;
+
+/** True when the app is running inside the Windows desktop shell. */
+export const hasNativeHost = Boolean(webview && typeof webview.postMessage === "function");
+
+let nextId = 0;
+const pending = new Map();
+
+if (hasNativeHost) {
+  webview.addEventListener("message", (event) => {
+    let message = event.data;
+    if (typeof message === "string") {
+      try { message = JSON.parse(message); } catch { return; }
+    }
+    if (!message || message.id === undefined) return;
+    const entry = pending.get(message.id);
+    if (!entry) return;
+    pending.delete(message.id);
+    if (message.error) entry.reject(new Error(message.error));
+    else entry.resolve(message.result);
+  });
+}
+
+/** Sends one request to the desktop host and waits for its answer. */
+function call(type, payload = {}) {
+  if (!hasNativeHost) return Promise.reject(new Error("No native host is running."));
+  nextId += 1;
+  const id = nextId;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    webview.postMessage(JSON.stringify({ id, type, ...payload }));
+  });
+}
+
+export const native = {
+  hasNativeHost,
+  /** Saves text to a file through the native Save dialog. Resolves true when saved. */
+  exportText: (suggestedName, text) => call("export", { suggestedName, text }),
+  /** Opens a file through the native Open dialog. Resolves { name, text } or null. */
+  importText: () => call("import"),
+  /** Asks the host to write a timestamped backup of the current data. */
+  backup: (text) => call("backup", { text }),
+  /** Opens the host's backup picker. Resolves { name, text } or null. */
+  restore: () => call("restore"),
+  /** Lists the backups kept on disk: [{ name, size, modifiedAt }]. */
+  listBackups: () => call("listBackups"),
+  /** Reads a screenshot file with Windows OCR. Resolves { name, lines } or null. */
+  readScreenshot: () => call("ocr"),
+  /** Tells the host that the campaign data changed, so it can back it up. */
+  dataChanged: (text) => (hasNativeHost ? call("dataChanged", { text }).catch(() => {}) : Promise.resolve()),
+  /** The desktop shell's version and data folder, for the About panel. */
+  info: () => call("info"),
+  /** Opens the data folder in File Explorer. */
+  openDataFolder: () => call("openDataFolder"),
+  /** Opens the releases page in the default browser. */
+  openReleases: (url) => call("openReleases", { url }),
+};
