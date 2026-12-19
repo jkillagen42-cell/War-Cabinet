@@ -30,6 +30,7 @@ const ui = {
   orderDetailId: null,
   checkedSteps: new Set(),
   dossierProvinceId: null,
+  dossierArmyId: null,
   pasteText: "",
   pastePanel: "Auto",
   pasteResult: null,
@@ -250,7 +251,7 @@ function renderShell() {
     const select = selectFrom(
       store.campaigns.map((campaign) => [campaign.id, `${campaign.name} · Day ${campaign.nation.dayOfGame}`]),
       store.activeCampaignId,
-      (value) => { store.activeCampaignId = value; ui.orderDetailId = null; ui.dossierProvinceId = null; persistAndRender(); },
+      (value) => { store.activeCampaignId = value; ui.orderDetailId = null; ui.dossierProvinceId = null; ui.dossierArmyId = null; persistAndRender(); },
       { "aria-label": "Active round" },
     );
     picker.append(select);
@@ -285,7 +286,7 @@ function renderShell() {
 function go(tab) {
   ui.tab = tab;
   if (tab !== "orders") ui.orderDetailId = null;
-  if (tab !== "intel") ui.dossierProvinceId = null;
+  if (tab !== "intel") { ui.dossierProvinceId = null; ui.dossierArmyId = null; }
   render();
   window.scrollTo(0, 0);
 }
@@ -768,6 +769,11 @@ function intelView() {
     if (province) return dossierView(province);
     ui.dossierProvinceId = null;
   }
+  if (ui.dossierArmyId) {
+    const army = campaign.armies.find((item) => item.id === ui.dossierArmyId);
+    if (army) return armyDossierView(army);
+    ui.dossierArmyId = null;
+  }
   const orders = activeOrders();
   fragment.append(backendPanel());
 
@@ -793,13 +799,18 @@ function intelView() {
     fragment.append(panel("Armies", `${campaign.armies.length} on file`, {},
       campaign.armies.map((army) => {
         const total = army.units.reduce((sum, unit) => sum + unit.count, 0);
-        return h("div", { class: "row" },
+        return h("button", {
+          class: "row", style: "width:100%;border:0;background:none;text-align:left;min-height:0;padding:6px 0",
+          onclick: () => { ui.dossierArmyId = army.id; render(); window.scrollTo(0, 0); },
+        },
           h("div", { class: "grow" },
             h("div", { class: "title", text: army.name }),
             h("div", { class: "tiny", text: army.units.length ? army.units.map((unit) => `${unit.unit} ×${unit.count}`).join(", ") : "No units on file" })),
-          h("div", { class: "mono small", style: "color:var(--brass)", text: `${total} units` }));
+          h("div", { class: "mono small", style: "color:var(--brass)", text: `${total} units` }),
+          h("span", { class: "tiny", style: "padding-top:3px", text: "›" }),
+        );
       }),
-      h("button", { class: "danger", onclick: () => { campaign.armies = []; persistAndRender(); } }, "Clear Army Records"),
+      h("button", { class: "danger", onclick: () => { campaign.armies = []; ui.dossierArmyId = null; persistAndRender(); } }, "Clear Army Records"),
     ));
   }
 
@@ -1084,6 +1095,67 @@ function dossierView(province) {
       ? h("div", { class: "small muted", text: "The cabinet has not met in this session, so there are no findings to show. Convene it from the Command tab." })
       : dossier.findings.length === 0
         ? h("div", { class: "small muted", text: "No finding in the latest briefing names this province." })
+        : dossier.findings.map((finding) => h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: finding.title }),
+            h("div", { class: "tiny", text: `${engine.DEPARTMENT_SHORT[finding.department] ?? finding.department} · ${finding.severity}` }))))));
+  return fragment;
+}
+
+// MARK: - Army dossier
+
+function armyDossierView(army) {
+  const campaign = activeCampaign();
+  const dossier = engine.buildArmyDossier(army, activeOrders(), campaign.briefing);
+  const fragment = document.createDocumentFragment();
+  fragment.append(panel(army.name, army.isFriendly ? "Army · friendly" : "Army · enemy", {},
+    h("button", { class: "link", style: "text-align:left", onclick: () => { ui.dossierArmyId = null; render(); } }, "← Intelligence"),
+    h("div", { class: "row" },
+      h("div", { class: "mono", style: "font-size:28px;font-weight:500;color:var(--brass)", text: String(dossier.totalUnits) }),
+      h("div", { class: "grow", style: "padding-left:10px" },
+        h("div", { class: "overline", text: "Units" }),
+        h("div", { class: "small", text: army.owner || "Owner not recorded" })),
+      provenanceBadge(army.provenance)),
+    divider(),
+    h("div", { class: "figures" },
+      figure("Units", dossier.totalUnits, "on file"),
+      figure("Types", dossier.units.length, "listed"),
+      figure("Open Orders", dossier.openOrders.length, "name it"),
+      dossier.briefingAt === null ? figure("Findings", "—", "no briefing") : figure("Findings", dossier.findings.length, "name it", dossier.findings.length ? "caution" : null),
+    ),
+    divider(),
+    labelled("Doctrine", army.doctrine || "Not recorded"),
+    labelled("Terrain", engine.TERRAIN_DISPLAY[army.terrain] ?? army.terrain ?? "Not recorded"),
+    labelled("Province", army.provinceName || "Not recorded"),
+    labelled("Destination", army.destination || "Not recorded"),
+    labelled("Arrival", army.arrivalAt ? formatDate(army.arrivalAt) : "Not recorded"),
+    labelled("Confirmed", formatDate(army.observedAt)),
+    labelled("Source", army.provenance),
+  ));
+
+  fragment.append(panel("Units", dossier.units.length ? `${dossier.units.length} type${dossier.units.length === 1 ? "" : "s"}` : "None on file", {},
+    dossier.units.length === 0
+      ? h("div", { class: "small muted", text: "No unit has been recorded in this army. That is an absence of observation, not a statement that the army is empty." })
+      : dossier.units.map((unit) => h("div", { class: "row" },
+        h("div", { class: "grow small", text: unit.unit }),
+        h("div", { class: "mono small", style: "color:var(--brass)", text: `L${unit.level} ×${unit.count}` })))));
+
+  fragment.append(panel("Open Orders", dossier.openOrders.length ? `${dossier.openOrders.length} name it` : "None name it", {},
+    dossier.openOrders.length === 0
+      ? h("div", { class: "small muted", text: "No open order names this army. Pending, approved and in-progress orders are checked; decided orders are not listed here." })
+      : dossier.openOrders.map((order) => h("div", { class: "row" },
+        h("span", { class: `badge ${statusOfOrder(order.status)}`, text: order.status.toUpperCase() }),
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: order.title }),
+          h("div", { class: "tiny", text: order.department }))))));
+
+  const findingStatus = dossier.briefingAt === null ? "unknown" : dossier.findings.length === 0 ? "sound" : engine.StrategyRules.worst(dossier.findings.map((finding) => finding.severity));
+  fragment.append(panel("Findings", dossier.briefingAt === null ? "Cabinet has not met" : "Latest briefing", { status: findingStatus },
+    dossier.briefingAt !== null ? h("div", { class: "tiny", text: `From the briefing of ${formatDate(dossier.briefingAt)}.` }) : null,
+    dossier.briefingAt === null
+      ? h("div", { class: "small muted", text: "The cabinet has not met in this session, so there are no findings to show. Convene it from the Command tab." })
+      : dossier.findings.length === 0
+        ? h("div", { class: "small muted", text: "No finding in the latest briefing names this army." })
         : dossier.findings.map((finding) => h("div", { class: "row" },
           h("div", { class: "grow" },
             h("div", { class: "title", text: finding.title }),

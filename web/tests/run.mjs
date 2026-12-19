@@ -472,6 +472,29 @@ section("Ranking, outcomes, digest and dossier");
   check(dossier.findings.some((finding) => finding.title.includes("Industry at level 2")) && dossier.findings.some((finding) => finding.title.includes("ungarrisoned")), "dossier keeps the matching findings");
   check(dossier.buildings.length === 1 && dossier.buildings[0].level === 2, "dossier lists buildings with levels");
 }
+{
+  const campaign = makeCampaign("Army Dossier Round");
+  const army = { id: engine.newId(), name: "7th Panzer", owner: "Saxony", doctrine: "Axis", isFriendly: false, units: [{ id: engine.newId(), unit: "Light Tank", level: 3, count: 12, healthFraction: 1 }, { id: engine.newId(), unit: "Infantry", level: 2, count: 8, healthFraction: 1 }], terrain: "urban", provinceName: "Saxony", destination: "Bavaria", arrivalAt: new Date().toISOString(), provenance: "observed", observedAt: new Date().toISOString() };
+  const cited = { id: engine.newId(), department: "Army Command", title: "A formation is massing", detail: "An enemy stack was observed.", severity: "caution", confidence: 0.7, evidence: [army.id], proposal: null };
+  const named = { id: engine.newId(), department: "Logistics", title: "7th Panzer has a long march", detail: "Arrival is close to the cut-off.", severity: "caution", confidence: 0.6, evidence: [], proposal: null };
+  const other = { id: engine.newId(), department: "Research", title: "Infantry is still at level 2", detail: "Research is available.", severity: "caution", confidence: 0.7, evidence: [], proposal: null };
+  const briefing = { id: engine.newId(), campaignID: campaign.id, generatedAt: new Date().toISOString(), findings: [cited, named, other], conflicts: [], priorities: [], nationalStatus: "caution", evidenceQuality: { observed: 1, estimated: 0, unreadable: 0, total: 1, summary: "1 observed" } };
+  const orders = [
+    makeOrder("x", "Army Command", "Pending", { title: "Strike 7th Panzer", affectedTargets: ["7th Panzer"] }),
+    makeOrder("y", "Army Command", "Completed", { title: "Strike 7th Panzer again", affectedTargets: ["7th Panzer"] }),
+    makeOrder("z", "Research", "Approved", { title: "Research light tanks" }),
+  ];
+  const dossier = engine.buildArmyDossier(army, orders, briefing);
+  check(dossier.totalUnits === 20, "army dossier totals the observed units");
+  check(dossier.units.length === 2 && dossier.units[0].unit === "Light Tank", "army dossier carries the unit list with levels and counts");
+  check(dossier.openOrders.length === 1 && dossier.openOrders[0].dedupeKey === "x", "army dossier lists only the open orders that name the army");
+  check(dossier.findings.length === 2, "army dossier names findings by evidence or name");
+  check(dossier.findings.some((finding) => finding.title === "A formation is massing") && dossier.findings.some((finding) => finding.title.includes("long march")), "army dossier keeps the matching findings");
+  check(dossier.briefingAt === briefing.generatedAt, "army dossier carries the briefing time");
+  const bareArmy = { id: engine.newId(), name: "Scout Group", owner: "Unknown", doctrine: "Allies", isFriendly: true, units: [], terrain: "plains", provinceName: null, destination: null, arrivalAt: null, provenance: "observed", observedAt: new Date().toISOString() };
+  const bare = engine.buildArmyDossier(bareArmy, [], null);
+  check(bare.totalUnits === 0 && bare.briefingAt === null && bare.findings.length === 0 && bare.openOrders.length === 0, "army dossier without units, orders or a briefing is honest");
+}
 
 // MARK: Backend client
 

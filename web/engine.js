@@ -2444,3 +2444,28 @@ export function buildDossier(province, orders, briefing = null) {
     briefingAt: briefing?.generatedAt ?? null,
   };
 }
+
+// MARK: - Army dossier
+
+export function buildArmyDossier(army, orders, briefing = null) {
+  const name = String(army?.name ?? "").toLowerCase();
+  const namedOrders = (orders ?? []).filter((order) => {
+    if (!isOpenStatus(order.status)) return false;
+    if ((order.affectedTargets ?? []).some((target) => String(target).toLowerCase() === name)) return true;
+    if (!name) return false;
+    return String(order.title ?? "").toLowerCase().includes(name) || String(order.objective ?? "").toLowerCase().includes(name);
+  });
+  const namedFindings = (briefing?.findings ?? []).filter((finding) =>
+    (finding.evidence ?? []).includes(army?.id)
+    || (name && (String(finding.title ?? "").toLowerCase().includes(name)
+      || String(finding.detail ?? "").toLowerCase().includes(name))));
+  const units = army?.units ?? [];
+  return {
+    army,
+    units,
+    totalUnits: units.reduce((sum, unit) => sum + (Number(unit.count) || 0), 0),
+    openOrders: namedOrders,
+    findings: namedFindings,
+    briefingAt: briefing?.generatedAt ?? null,
+  };
+}
