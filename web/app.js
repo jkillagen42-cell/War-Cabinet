@@ -5,13 +5,14 @@
 // Campaign data lives in this browser's localStorage; nothing is sent anywhere.
 
 import * as engine from "./engine.js";
+import { connectFromHost } from "./backend.js";
 import { native } from "./native.js";
 
 const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
 const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
 
-let APP_VERSION = "1.0.1";
+let APP_VERSION = "1.1.0";
 let catalogue = new engine.UnitCatalogue();
 
 const TABS = [
@@ -47,6 +48,13 @@ const ui = {
     comparison: null,
   },
   toastTimer: null,
+  backend: {
+    status: "offline", client: null, health: null, error: "",
+    eventsSince: 0, pollTimer: null, polling: false, workspace: null, live: null,
+    review: null, windows: [], lastSyncAt: null, wantLive: true, startingLive: false,
+    busy: false, browser: "chrome", pasteOutcome: null, chatQuestion: "", chatReply: null,
+    chatBusy: false, layout: null, campaignCount: 0,
+  },
 };
 
 let store = defaultStore();
@@ -227,6 +235,7 @@ function emptyState(glyph, title, detail) {
     h("div", { class: "title", text: title }), h("div", { class: "small secondary", text: detail }));
 }
 function moraleStatus(morale) {
+  if (typeof morale !== "number" || !Number.isFinite(morale)) return "unknown";
   if (morale < engine.StrategyRules.criticalMorale) return "critical";
   if (morale < engine.StrategyRules.watchMorale) return "caution";
   return "sound";
@@ -251,7 +260,12 @@ function renderShell() {
 
   const actions = document.getElementById("top-actions");
   actions.replaceChildren();
+  const connected = isBackendConnected();
+  const backendTitle = connected
+    ? `Backend: connected (${ui.backend.health?.version || "?"}, ${ui.backend.health?.ruleset?.id || "rules"})`
+    : (ui.backend.status === "error" ? `Backend: error — ${ui.backend.error}` : "Backend: Offline preview");
   actions.append(
+    h("button", { class: "icon-button", title: backendTitle, "aria-label": "Backend status", onclick: () => go("intel") }, connected ? (ui.backend.error ? "!" : "PY") : "OFF"),
     h("button", { class: "icon-button", title: "Digest", "aria-label": "Campaign digest", onclick: () => go("digest") }, "▤"),
     h("button", { class: "icon-button", title: "Settings", "aria-label": "Settings", onclick: () => go("settings") }, "⚙"),
   );
@@ -312,6 +326,7 @@ function newRoundForm() {
     h("label", { class: "field" }, "Doctrine", doctrineSelect),
     h("button", {
       class: "primary", onclick: () => {
+        if (isBackendConnected()) { backendCreateRound(nameInput.value, doctrine); return; }
         const campaign = newCampaign(nameInput.value, doctrine);
         store.campaigns.unshift(campaign);
         store.orders[campaign.id] = [];
@@ -321,7 +336,7 @@ function newRoundForm() {
         render();
         toast(`Opened ${campaign.name}`);
       },
-    }, "Open Round"));
+    }, isBackendConnected() ? "Open Round in Python" : "Open Round"));
 }
 
 // MARK: - Command
@@ -333,8 +348,9 @@ function commandView() {
   const provinces = campaign.provinces.filter((province) => province.isOwned);
   const friendly = campaign.armies.filter((army) => army.isFriendly);
   const units = friendly.reduce((sum, army) => sum + army.units.reduce((total, unit) => total + unit.count, 0), 0);
-  const morale = provinces.length ? provinces.reduce((sum, province) => sum + province.morale, 0) / provinces.length : null;
-  const critical = provinces.filter((province) => province.morale < engine.StrategyRules.criticalMorale);
+  const withMorale = provinces.filter((province) => typeof province.morale === "number");
+  const morale = withMorale.length ? withMorale.reduce((sum, province) => sum + province.morale, 0) / withMorale.length : null;
+  const critical = provinces.filter((province) => typeof province.morale === "number" && province.morale < engine.StrategyRules.criticalMorale);
 
   const fragment = document.createDocumentFragment();
 
@@ -360,7 +376,9 @@ function commandView() {
     h("button", { class: "primary", onclick: () => conveneCabinet() }, "Convene the Cabinet"),
     h("div", { class: "tiny", text: store.settings.emergencyStopEngaged
       ? "Emergency stop is engaged. The cabinet will advise but propose no orders."
-      : "The cabinet reads your campaign and submits orders. It cannot move a unit or spend a resource." }),
+      : (isBackendConnected()
+        ? "The Python backend computes the briefing from stored records. It cannot move a unit or spend a resource."
+        : "The cabinet reads your campaign and submits orders. It cannot move a unit or spend a resource.") }),
   ));
 
   if (briefing) {
@@ -376,7 +394,7 @@ function commandView() {
       divider(),
       h("div", { class: "row" },
         h("div", { class: "tiny", text: briefing.evidenceQuality.summary }),
-        h("div", { class: "tiny", text: relativeTime(briefing.generatedAt) })),
+        h("div", { class: "tiny", text: `${briefing.source === "python" ? "Python · " : ""}${relativeTime(briefing.generatedAt)}` })),
     ));
   }
 
@@ -407,6 +425,13 @@ function isStandalone() {
 }
 
 function objectivesPanel(campaign) {
+  if (isBackendConnected()) {
+    return panel("Standing Objectives", "Python campaign profile", {},
+      campaign.objectives.length
+        ? campaign.objectives.map((objective) => h("div", { class: "row" }, h("div", { class: "grow small", text: objective })))
+        : h("div", { class: "small muted", text: "None declared." }),
+      h("div", { class: "tiny", text: "Read from the Python campaign profile. Every department reads these before it advises." }));
+  }
   const input = h("input", { type: "text", placeholder: "e.g. Hold the Rhine line until day 30", "aria-label": "New objective" });
   const rows = campaign.objectives.map((objective, index) => h("div", { class: "row" },
     h("div", { class: "grow small", text: objective }),
@@ -434,6 +459,7 @@ function objectivesPanel(campaign) {
 function conveneCabinet() {
   const campaign = activeCampaign();
   if (!campaign) return;
+  if (isBackendConnected()) { refreshBackendBriefing(); return; }
   const briefing = engine.Cabinet.convene(campaign, Date.now(), catalogue);
   campaign.briefing = briefing;
   const drafted = engine.Cabinet.draftOrders(briefing, activeOrders(), store.settings, Date.now());
@@ -539,7 +565,9 @@ function ordersView() {
   }
   if (orders.length === 0) {
     fragment.append(emptyState("☰", "No orders on file",
-      "The cabinet drafts orders when it meets. Nothing here moves a unit until you approve it, and even then it is you who carries it out."));
+      isBackendConnected()
+        ? "The Python backend has no order for this round yet. Orders are shared through its order memory; nothing here moves a unit until you approve it, and even then it is you who carries it out."
+        : "The cabinet drafts orders when it meets. Nothing here moves a unit until you approve it, and even then it is you who carries it out."));
     return fragment;
   }
   if (store.settings.emergencyStopEngaged) {
@@ -585,19 +613,32 @@ function patchOrder(id, change, message) {
 
 function approveOrder(id) {
   if (store.settings.emergencyStopEngaged) { toast("Emergency stop is engaged. Release it under Settings to approve orders."); return; }
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "approve" }, "Order approved. Follow the guided steps to carry it out."); return; }
   patchOrder(id, () => ({ status: "Approved", decidedAt: new Date().toISOString() }), "Order approved. Follow the guided steps to carry it out.");
 }
 function rejectOrder(id, note) {
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "reject", note: note.trim() }, "Order rejected."); return; }
   patchOrder(id, () => ({ status: "Rejected", decidedAt: new Date().toISOString(), commanderNote: note.trim() ? note : null }), "Order rejected.");
 }
 function modifyAndApprove(id, objective, note) {
   if (store.settings.emergencyStopEngaged) { toast("Emergency stop is engaged. Release it under Settings to approve orders."); return; }
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "approve", objective: objective.trim(), note: note.trim() }, "Order modified and approved."); return; }
   patchOrder(id, () => ({ objective: objective.trim() || orderById(id)?.objective, commanderNote: note.trim() ? note : null, status: "Approved", decidedAt: new Date().toISOString() }), "Order modified and approved.");
 }
-function deferOrder(id) { patchOrder(id, () => ({ status: "Awaiting Information" }), "Order deferred, awaiting more intelligence."); }
-function markInProgress(id) { patchOrder(id, () => ({ status: "In Progress" }), "Order marked in progress."); }
-function markCompleted(id) { patchOrder(id, () => ({ status: "Completed", completedAt: new Date().toISOString() }), "Order recorded as completed."); }
+function deferOrder(id) {
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "defer" }, "Order deferred, awaiting more intelligence."); return; }
+  patchOrder(id, () => ({ status: "Awaiting Information" }), "Order deferred, awaiting more intelligence.");
+}
+function markInProgress(id) {
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "start" }, "Order marked in progress."); return; }
+  patchOrder(id, () => ({ status: "In Progress" }), "Order marked in progress.");
+}
+function markCompleted(id) {
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "complete" }, "Order recorded as completed."); return; }
+  patchOrder(id, () => ({ status: "Completed", completedAt: new Date().toISOString() }), "Order recorded as completed.");
+}
 function markFailed(id, reason) {
+  if (isBackendConnected()) { backendDecideOrder(id, { decision: "fail", reason: reason.trim() || "Reported failed by the Supreme Commander." }, "Order recorded as failed."); return; }
   patchOrder(id, () => ({ status: "Failed", failureReason: reason.trim() || "Reported failed by the Supreme Commander.", completedAt: new Date().toISOString() }), "Order recorded as failed.");
 }
 function recordOutcome(id, outcome) {
@@ -607,6 +648,7 @@ function recordOutcome(id, outcome) {
   const message = outcome === "Achieved" ? "Outcome recorded as achieved."
     : outcome === "Not Achieved" ? "Outcome recorded as not achieved."
       : "Outcome recorded as unknown: the benefit could not be told.";
+  if (isBackendConnected()) { backendDecideOrder(id, { outcome }, message); return; }
   patchOrder(id, () => ({ outcome }), message);
 }
 
@@ -727,6 +769,7 @@ function intelView() {
     ui.dossierProvinceId = null;
   }
   const orders = activeOrders();
+  fragment.append(backendPanel());
 
   // Provinces
   if (campaign.provinces.length) {
@@ -737,7 +780,7 @@ function intelView() {
       },
         h("span", { class: "grow" },
           h("span", { class: "title" }, province.name, province.isCapital ? " ★ " : " ", provenanceBadge(province.provenance)), h("br"),
-          h("span", { class: "tiny", text: `${engine.TERRAIN_DISPLAY[province.terrain] ?? province.terrain} · ${Math.trunc(province.morale)}% morale${province.produces ? ` · ${engine.resourceName(province.produces)}` : ""}` })),
+          h("span", { class: "tiny", text: `${engine.TERRAIN_DISPLAY[province.terrain] ?? province.terrain} · ${typeof province.morale === "number" ? `${Math.trunc(province.morale)}% morale` : "morale not observed"}${province.produces ? ` · ${engine.resourceName(province.produces)}` : ""}` })),
         h("span", { class: "status", style: `color:var(--signal-${moraleColorName(province.morale)});padding-top:4px`, text: "●" }),
         h("span", { class: "tiny", style: "padding-top:3px", text: "›" }),
       )),
@@ -828,6 +871,7 @@ function moraleColorName(morale) {
   const status = moraleStatus(morale);
   if (status === "critical") return "red";
   if (status === "caution") return "amber";
+  if (status === "unknown") return "slate";
   return "green";
 }
 function relationClass(relation) {
@@ -849,7 +893,9 @@ function pasteTextPanel() {
   }, "Read Text");
 
   const children = [
-    h("div", { class: "small secondary", text: "Read a game panel from text you copied off a screenshot. Nothing is uploaded: classification and extraction run on this device." }),
+    h("div", { class: "small secondary", text: isBackendConnected()
+      ? "Read a game panel from text you copied off a screenshot. While connected, the text goes to the local Python backend on loopback; nothing leaves this PC."
+      : "Read a game panel from text you copied off a screenshot. Nothing is uploaded: classification and extraction run on this device." }),
     textarea,
     h("div", { class: "form-row" }, sourceSelect, readButton),
   ];
@@ -914,10 +960,28 @@ function pasteTextPanel() {
     ));
     children.push(divider(), ...lines);
   }
-  return panel("Read Pasted Text", "Intelligence", {}, ...children);
+  if (ui.backend.pasteOutcome) {
+    const outcome = ui.backend.pasteOutcome;
+    const lines = [];
+    lines.push(h("div", { class: "small", text: `${outcome.label || outcome.screen}: ${outcome.status === "stored"
+      ? `${outcome.added} new, ${outcome.matched} matched, ${outcome.conflicts} conflict(s)`
+      : (outcome.note || "nothing stored")}` }));
+    if ((outcome.records || []).length) {
+      lines.push(h("div", { class: "tiny", text: outcome.records.slice(0, 6).map((item) => `${item.subject}${item.attribute ? ` ${item.attribute}` : ""}: ${item.value ?? "—"}`).join(" · ") }));
+    }
+    if (outcome.status === "stored") {
+      lines.push(h("div", { class: "tiny", text: `${outcome.provisional ?? 0} provisional reading(s) and ${outcome.openConflicts ?? 0} open conflict(s) are now in the Python database.` }));
+    }
+    lines.push(h("div", { class: "row-buttons" },
+      h("button", { class: "green", onclick: () => { ui.backend.pasteOutcome = null; ui.pasteResult = null; ui.pasteText = ""; ui.pasteSource = ""; render(); } }, "Clear"),
+      h("button", { class: "quiet", onclick: () => { ui.backend.pasteOutcome = null; render(); } }, "Dismiss")));
+    children.push(divider(), ...lines);
+  }
+  return panel("Read Pasted Text", isBackendConnected() ? "Intelligence · Python" : "Intelligence", {}, ...children);
 }
 
 function readPastedText() {
+  if (isBackendConnected()) { backendReadPastedText(); return; }
   const campaign = activeCampaign();
   const lines = ui.pasteText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
   if (lines.length === 0) { toast("Paste some text first."); return; }
@@ -975,10 +1039,11 @@ function dossierView(province) {
   const dossier = engine.buildDossier(province, activeOrders(), campaign.briefing);
   const fragment = document.createDocumentFragment();
   const status = moraleStatus(province.morale);
+  const moraleText = typeof province.morale === "number" ? `${Math.trunc(province.morale)}%` : "—";
   fragment.append(panel(province.name, "Province", { status },
     h("button", { class: "link", style: "text-align:left", onclick: () => { ui.dossierProvinceId = null; render(); } }, "← Intelligence"),
     h("div", { class: "row" },
-      h("div", { class: "mono", style: `font-size:28px;font-weight:500;color:var(--signal-${moraleColorName(province.morale)})`, text: `${Math.trunc(province.morale)}%` }),
+      h("div", { class: "mono", style: `font-size:28px;font-weight:500;color:var(--signal-${moraleColorName(province.morale)})`, text: moraleText }),
       h("div", { class: "grow", style: "padding-left:10px" },
         h("div", { class: "overline", text: "Morale" }),
         h("div", { class: "small", text: engine.TERRAIN_DISPLAY[province.terrain] ?? province.terrain })),
@@ -1001,7 +1066,7 @@ function dossierView(province) {
       ? h("div", { class: "small muted", text: "No building has been recorded in this province. That is an absence of observation, not a statement that the province is empty." })
       : dossier.buildings.map((building) => h("div", { class: "row" },
         h("div", { class: "grow small", text: building.name }),
-        h("div", { class: "mono small", style: `color:var(--signal-${building.level >= building.maxLevel ? "green" : "amber"})`, text: `Level ${building.level} of ${building.maxLevel}` })))));
+        h("div", { class: "mono small", style: `color:var(--signal-${building.level >= building.maxLevel ? "green" : "amber"})`, text: building.level > 0 ? `Level ${building.level} of ${building.maxLevel}` : "Level not recorded" })))));
 
   fragment.append(panel("Open Orders", dossier.openOrders.length ? `${dossier.openOrders.length} name it` : "None name it", {},
     dossier.openOrders.length === 0
@@ -1455,6 +1520,8 @@ function settingsView() {
       h("button", { onclick: () => window.open(RELEASES_URL, "_blank", "noopener") }, "Releases & updates"),
       native.hasNativeHost ? h("button", { onclick: () => native.openDataFolder().catch(() => {}) }, "Open data folder") : null)));
 
+  fragment.append(backendSettingsPanel());
+
   const stopBox = h("input", {
     type: "checkbox", checked: store.settings.emergencyStopEngaged,
     onchange: (event) => {
@@ -1516,17 +1583,19 @@ function settingsView() {
   }
 
   fragment.append(panel("Rounds", "Switching and creating", {},
-    h("button", {
-      class: "danger", onclick: () => {
-        if (!campaign || !window.confirm(`Delete "${campaign.name}" and its orders? This cannot be undone.`)) return;
-        store.campaigns = store.campaigns.filter((item) => item.id !== campaign.id);
-        delete store.orders[campaign.id];
-        store.activeCampaignId = store.campaigns[0]?.id ?? null;
-        ui.orderDetailId = null;
-        ui.dossierProvinceId = null;
-        persistAndRender();
-      },
-    }, "Delete This Round"),
+    isBackendConnected()
+      ? h("div", { class: "tiny", text: "Rounds are owned by the Python backend. Create one above; deleting and renaming are done in the Python desktop app for now." })
+      : h("button", {
+        class: "danger", onclick: () => {
+          if (!campaign || !window.confirm(`Delete "${campaign.name}" and its orders? This cannot be undone.`)) return;
+          store.campaigns = store.campaigns.filter((item) => item.id !== campaign.id);
+          delete store.orders[campaign.id];
+          store.activeCampaignId = store.campaigns[0]?.id ?? null;
+          ui.orderDetailId = null;
+          ui.dossierProvinceId = null;
+          persistAndRender();
+        },
+      }, "Delete This Round"),
   ));
   fragment.append(newRoundForm());
 
@@ -1542,7 +1611,9 @@ function settingsView() {
   fragment.append(panel("Reset", "All data", {},
     h("button", {
       class: "danger", onclick: () => {
-        if (!window.confirm("Erase every round, order and setting on this device? Export first if unsure.")) return;
+        if (!window.confirm(isBackendConnected()
+          ? "Erase every round, order and setting stored in this browser? The Python backend keeps its own campaign memory."
+          : "Erase every round, order and setting on this device? Export first if unsure.")) return;
         store = defaultStore();
         try { localStorage.removeItem(STORE_KEY); } catch {}
         ui.orderDetailId = null;
@@ -1625,6 +1696,683 @@ function applyImportedText(text, okMessage) {
   }
 }
 
+// MARK: - Python backend (loopback only)
+
+const BACKEND_PANEL_NAMES = {
+  "Province": "Province Administration",
+  "Resource Bar": "Resource Overview",
+  "Map": "Strategic Map",
+  "Army Info": "Army Information",
+  "Army Composition": "Army Information",
+  "Production Queue": "Military Production",
+  "Construction Queue": "Construction Queues",
+  "Research": "Research",
+  "Diplomacy": "Diplomacy",
+  "Espionage Report": "Espionage Reports",
+  "Market": "Stock Market",
+};
+
+function isBackendConnected() { return Boolean(ui.backend.client); }
+function backendErrorMessage(error) { return String(error?.message || error || "The Python backend failed."); }
+function backendLabel() {
+  const health = ui.backend.health;
+  if (isBackendConnected() && health) return `Python ${health.version || ""} · ${health.ruleset?.id || "rules"}`.trim();
+  return ui.backend.status === "error" ? "Backend error" : "Offline preview";
+}
+
+function quietRender() {
+  const active = document.activeElement;
+  const tag = active?.tagName ?? "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  render();
+}
+
+function startBackendPolling() {
+  stopBackendPolling();
+  ui.backend.pollTimer = setInterval(() => { pollBackend().catch(() => {}); }, 2500);
+}
+
+function stopBackendPolling() {
+  if (ui.backend.pollTimer) clearInterval(ui.backend.pollTimer);
+  ui.backend.pollTimer = null;
+}
+
+async function backendAction(task, okMessage) {
+  try {
+    const result = await task();
+    if (okMessage) toast(typeof okMessage === "function" ? okMessage(result) : okMessage);
+    return result;
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+    toast(ui.backend.error);
+    return null;
+  }
+}
+
+function applyBackendConnection(connection) {
+  const client = connection?.client;
+  if (!client) return;
+  ui.backend.client = client;
+  ui.backend.health = connection.health || null;
+  ui.backend.status = "connected";
+  ui.backend.error = "";
+  ui.backend.eventsSince = 0;
+  ui.backend.wantLive = true;
+  ui.backend.startingLive = false;
+  ui.backend.pasteOutcome = null;
+  ui.backend.chatReply = null;
+  ui.backend.workspace = null;
+  ui.backend.live = null;
+  ui.backend.review = null;
+  ui.backend.windows = [];
+  ui.backend.layout = null;
+  ui.backend.campaignCount = 0;
+  startBackendPolling();
+  toast(`Python backend connected${connection.health?.version ? ` (v${connection.health.version})` : ""}.`);
+  render();
+  syncBackendAll().then(() => ensureBackendLive()).catch((error) => {
+    ui.backend.error = backendErrorMessage(error);
+    render();
+  });
+}
+
+async function connectBackend(start = false, silent = false) {
+  if (!native.hasNativeHost) {
+    if (!silent) toast("The Python backend runs beside the Windows 11 desktop app.");
+    return;
+  }
+  if (ui.backend.busy) return;
+  ui.backend.busy = true;
+  try {
+    const connection = await connectFromHost(native, { start: Boolean(start) });
+    if (!connection) {
+      if (!silent && start) toast("The Python backend could not be started. Check that Python 3 is installed and the core folder is set.");
+      return;
+    }
+    applyBackendConnection(connection);
+  } catch (error) {
+    ui.backend.status = "error";
+    ui.backend.error = backendErrorMessage(error);
+    render();
+    if (!silent) toast(ui.backend.error);
+  } finally {
+    ui.backend.busy = false;
+  }
+}
+
+function disconnectBackend() {
+  stopBackendPolling();
+  ui.backend.client = null;
+  ui.backend.health = null;
+  ui.backend.status = "offline";
+  ui.backend.error = "";
+  ui.backend.workspace = null;
+  ui.backend.live = null;
+  ui.backend.review = null;
+  ui.backend.windows = [];
+  ui.backend.pasteOutcome = null;
+  ui.backend.chatReply = null;
+  ui.backend.layout = null;
+  ui.backend.campaignCount = 0;
+  ui.backend.wantLive = true;
+  ui.backend.busy = false;
+  render();
+  toast("Backend disconnected. Offline preview is in use.");
+}
+
+async function stopPythonBackend() {
+  try {
+    if (native.hasNativeHost) await native.backendStop();
+  } catch (error) {
+    toast(backendErrorMessage(error));
+  }
+  disconnectBackend();
+}
+
+async function syncBackendAll() {
+  const client = ui.backend.client;
+  if (!client) return;
+  const listing = await client.campaigns();
+  const summaries = Array.isArray(listing?.campaigns) ? listing.campaigns : [];
+  ui.backend.campaignCount = summaries.length;
+  const previousBriefings = {};
+  for (const campaign of store.campaigns) {
+    if (campaign?.briefing) previousBriefings[campaign.id] = campaign.briefing;
+  }
+  if (summaries.length === 0) {
+    ui.backend.lastSyncAt = new Date().toISOString();
+    ui.backend.error = "";
+    render();
+    return;
+  }
+  const campaigns = [];
+  const orders = {};
+  for (const summary of summaries) {
+    try {
+      const snapshot = await client.snapshot(summary.uid);
+      if (!snapshot?.campaign) continue;
+      if (previousBriefings[summary.uid] && snapshot.campaign.briefing === undefined) snapshot.campaign.briefing = previousBriefings[summary.uid];
+      campaigns.push(snapshot.campaign);
+      orders[summary.uid] = Array.isArray(snapshot.orders) ? snapshot.orders : [];
+    } catch (error) {
+      ui.backend.error = backendErrorMessage(error);
+    }
+  }
+  if (campaigns.length === 0) { render(); return; }
+  store.campaigns = campaigns;
+  store.orders = orders;
+  if (!store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
+    store.activeCampaignId = store.campaigns[0]?.id ?? null;
+    ui.orderDetailId = null;
+    ui.dossierProvinceId = null;
+  }
+  ui.backend.lastSyncAt = new Date().toISOString();
+  saveStore();
+  try {
+    ui.backend.review = await client.intel(store.activeCampaignId);
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  render();
+}
+
+async function syncActiveFromBackend(uid = null) {
+  const client = ui.backend.client;
+  if (!client) return null;
+  const target = uid || activeCampaign()?.id || null;
+  if (!target) return null;
+  const snapshot = await client.snapshot(target);
+  if (!snapshot?.campaign) return null;
+  const campaign = snapshot.campaign;
+  const index = store.campaigns.findIndex((item) => item.id === target);
+  if (index >= 0) {
+    const old = store.campaigns[index];
+    if (old?.briefing && campaign.briefing === undefined) campaign.briefing = old.briefing;
+    store.campaigns[index] = campaign;
+  } else {
+    store.campaigns.unshift(campaign);
+  }
+  store.orders[target] = Array.isArray(snapshot.orders) ? snapshot.orders : [];
+  if (ui.orderDetailId && !store.orders[target].some((order) => order.id === ui.orderDetailId)) ui.orderDetailId = null;
+  ui.backend.lastSyncAt = new Date().toISOString();
+  saveStore();
+  return campaign;
+}
+
+async function refreshBackendIntel() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) { render(); return; }
+  try {
+    ui.backend.review = await client.intel(campaign.id);
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  try {
+    await syncActiveFromBackend(campaign.id);
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  render();
+}
+
+async function refreshBackendBriefing(level = "medium") {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  try {
+    const briefing = await client.briefing(campaign.id, level);
+    campaign.briefing = briefing;
+    campaign.updatedAt = new Date().toISOString();
+    saveStore();
+    render();
+    toast(`Python briefing: ${(briefing.findings || []).length} finding(s), ${(briefing.conflicts || []).length} conflict(s). Advisory only.`);
+  } catch (error) {
+    toast(backendErrorMessage(error));
+  }
+}
+
+async function ensureBackendLive() {
+  const client = ui.backend.client;
+  if (!client) return;
+  try {
+    const status = await client.workspaceStatus();
+    let workspace = { ...(status || {}) };
+    let live = workspace.live ?? null;
+    delete workspace.live;
+    if (!workspace.window) {
+      const detected = await client.detectWindow();
+      if (detected?.workspace) {
+        workspace = { ...detected.workspace };
+        live = detected.live ?? live;
+        delete workspace.live;
+      }
+    }
+    ui.backend.workspace = workspace;
+    ui.backend.live = live;
+    const campaign = activeCampaign();
+    if (ui.backend.wantLive && campaign && ui.backend.campaignCount > 0
+        && workspace.window && live?.running !== true && !ui.backend.startingLive) {
+      ui.backend.startingLive = true;
+      try {
+        const started = await client.liveStart({ campaign: campaign.id });
+        ui.backend.live = started?.live ?? ui.backend.live;
+      } catch (error) {
+        ui.backend.error = backendErrorMessage(error);
+      } finally {
+        ui.backend.startingLive = false;
+      }
+      quietRender();
+    }
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  quietRender();
+}
+
+async function pollBackend() {
+  const client = ui.backend.client;
+  if (!client || ui.backend.polling) return;
+  ui.backend.polling = true;
+  let changed = false;
+  try {
+    const campaign = activeCampaign();
+    const uid = campaign?.id ?? null;
+    let changes = null;
+    try {
+      changes = await client.events(ui.backend.eventsSince, uid, 0);
+    } catch (error) {
+      ui.backend.error = backendErrorMessage(error);
+    }
+    if (changes) {
+      const revision = Number(changes.revision) || 0;
+      const fresh = revision > ui.backend.eventsSince;
+      ui.backend.eventsSince = Math.max(ui.backend.eventsSince, revision);
+      if (fresh && changes.briefing && campaign) {
+        campaign.briefing = changes.briefing;
+        saveStore();
+        changed = true;
+      }
+      const kinds = (changes.events || []).map((event) => String(event.kind || ""));
+      const needsSync = kinds.some((kind) => kind.startsWith("intel") || kind.startsWith("liverecon")
+        || kind === "orders" || kind === "import" || kind === "economy_text" || kind === "conflict_resolved");
+      if (fresh && needsSync && uid) {
+        try {
+          await syncActiveFromBackend(uid);
+          changed = true;
+        } catch (error) {
+          ui.backend.error = backendErrorMessage(error);
+        }
+      }
+      if (fresh) changed = true;
+    }
+    try {
+      const status = await client.workspaceStatus();
+      const workspace = { ...(status || {}) };
+      const live = workspace.live ?? null;
+      delete workspace.live;
+      const before = JSON.stringify([ui.backend.workspace, ui.backend.live]);
+      ui.backend.workspace = workspace;
+      ui.backend.live = live;
+      if (JSON.stringify([workspace, live]) !== before) changed = true;
+      if (ui.backend.wantLive && campaign && ui.backend.campaignCount > 0
+          && workspace.window && live?.running !== true && !ui.backend.startingLive) {
+        ui.backend.startingLive = true;
+        try {
+          const started = await client.liveStart({ campaign: campaign.id });
+          ui.backend.live = started?.live ?? ui.backend.live;
+          changed = true;
+        } catch (error) {
+          ui.backend.error = backendErrorMessage(error);
+        } finally {
+          ui.backend.startingLive = false;
+        }
+      }
+    } catch (error) {
+      ui.backend.error = backendErrorMessage(error);
+    }
+    if (changed) quietRender();
+  } finally {
+    ui.backend.polling = false;
+  }
+}
+
+async function backendCreateRound(name, doctrine) {
+  const client = ui.backend.client;
+  if (!client) return;
+  const roundName = String(name || "").trim() || "Untitled Round";
+  try {
+    const result = await client.createCampaign({ name: roundName, doctrine, game: "call_of_war" });
+    const uid = result?.campaign?.uid;
+    await syncBackendAll();
+    if (uid) {
+      store.activeCampaignId = uid;
+      saveStore();
+      ui.tab = "command";
+      render();
+    }
+    toast(`Opened ${result?.campaign?.name || roundName} in Python.`);
+  } catch (error) {
+    toast(backendErrorMessage(error));
+  }
+}
+
+async function backendSendRound() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) { toast("Open a round first."); return; }
+  const document = {
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    campaign,
+    orders: activeOrders(),
+  };
+  const result = await backendAction(
+    () => client.importCampaign(campaign.id, document),
+    (response) => `Sent to Python: ${response?.imported?.provinces || 0} province(s), ${response?.imported?.armies || 0} army/ies, ${response?.imported?.orders || 0} order(s).`);
+  if (result) await syncBackendAll();
+}
+
+async function backendLayout(apply) {
+  const client = ui.backend.client;
+  if (!client) return;
+  const result = await backendAction(
+    () => client.workspaceLayout({ sidebarWidth: 460, apply: Boolean(apply) }),
+    (response) => response?.available ? (response.message || "Dock layout computed.") : (response?.message || "Dock layout is not available."));
+  if (result) {
+    ui.backend.layout = result;
+    render();
+  }
+}
+
+async function backendListWindows() {
+  const client = ui.backend.client;
+  if (!client) return;
+  const result = await backendAction(() => client.windows(), "");
+  if (result) {
+    ui.backend.windows = Array.isArray(result.windows) ? result.windows : [];
+    if (result.selected) ui.backend.workspace = { ...(ui.backend.workspace || {}), ...result.selected };
+    if (result.live) ui.backend.live = result.live;
+  }
+  render();
+}
+
+async function backendDetectWindow() {
+  const client = ui.backend.client;
+  if (!client) return;
+  const result = await backendAction(
+    () => client.detectWindow(),
+    (response) => response?.detected ? `Game window detected: ${response.window?.title || ""}` : "No Call of War window was found. Open it, or pick it from the window list.");
+  if (result) {
+    if (result.workspace) ui.backend.workspace = { ...result.workspace };
+    if (result.live) ui.backend.live = result.live;
+    ui.backend.busy = false;
+  }
+  render();
+}
+
+async function backendSelectWindow(handle) {
+  const client = ui.backend.client;
+  if (!client) return;
+  const result = await backendAction(() => client.selectWindow(Number(handle)), "Window selected for passive observation.");
+  if (result) {
+    if (result.workspace) ui.backend.workspace = { ...result.workspace };
+    if (result.live) ui.backend.live = result.live;
+    ui.backend.wantLive = true;
+    await ensureBackendLive();
+  }
+  render();
+}
+
+async function backendLaunchBrowser() {
+  const client = ui.backend.client;
+  if (!client) return;
+  const workspace = ui.backend.workspace || {};
+  const browser = ui.backend.browser || workspace.browser || "chrome";
+  const result = await backendAction(
+    () => client.launchBrowser(browser),
+    (response) => response?.launched ? `Opening Call of War in ${browser}...` : (response?.message || "The browser could not be opened."));
+  if (result) {
+    if (result.workspace) ui.backend.workspace = { ...result.workspace };
+    if (result.live) ui.backend.live = result.live;
+  }
+  render();
+}
+
+async function backendLive(action) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client) return;
+  if (action === "start") {
+    if (!campaign) { toast("Open a round first."); return; }
+    ui.backend.wantLive = true;
+    const result = await backendAction(() => client.liveStart({ campaign: campaign.id }), "LiveRecon started — passive observation only.");
+    if (result?.live) ui.backend.live = result.live;
+    if (result?.workspace) { const next = { ...result.workspace }; delete next.live; ui.backend.workspace = next; }
+  } else if (action === "pause") {
+    const result = await backendAction(() => client.livePause(), "LiveRecon paused.");
+    if (result?.live) ui.backend.live = result.live;
+  } else if (action === "resume") {
+    const result = await backendAction(() => client.liveResume(), "LiveRecon resumed.");
+    if (result?.live) ui.backend.live = result.live;
+  } else if (action === "stop") {
+    ui.backend.wantLive = false;
+    const result = await backendAction(() => client.liveStop(), "LiveRecon stopped. Provisional findings are kept.");
+    if (result?.live) ui.backend.live = result.live;
+  }
+  render();
+}
+
+async function backendDecideOrder(id, body, message) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  try {
+    const result = await client.decideOrder(campaign.id, id, body);
+    if (result?.order) {
+      setOrders(activeOrders().map((order) => (order.id === id ? { ...order, ...result.order } : order)));
+      saveStore();
+      render();
+    }
+    if (message) toast(message);
+  } catch (error) {
+    toast(backendErrorMessage(error));
+  }
+}
+
+async function backendReadPastedText() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  const lines = ui.pasteText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+  if (lines.length === 0) { toast("Paste some text first."); return; }
+  const body = { text: lines.join("\n"), source: ui.pasteSource || "pasted text" };
+  if (ui.pastePanel !== "Auto" && BACKEND_PANEL_NAMES[ui.pastePanel]) body.panel = BACKEND_PANEL_NAMES[ui.pastePanel];
+  try {
+    const result = await client.intelText(campaign.id, body);
+    ui.backend.pasteOutcome = result;
+    ui.pasteResult = null;
+    await refreshBackendIntel();
+    toast(result.status === "stored"
+      ? `Python: ${result.added} new, ${result.matched} matched, ${result.conflicts} conflict(s).`
+      : (result.note || "Nothing was stored."));
+  } catch (error) {
+    toast(backendErrorMessage(error));
+  }
+}
+
+async function backendReviewRecord(recordId, data, message) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  await backendAction(() => client.reviewIntel(campaign.id, recordId, data), message);
+  await refreshBackendIntel();
+}
+
+async function backendResolveConflict(conflict, acceptNew) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  const result = await backendAction(
+    () => client.resolveConflict(campaign.id, conflict.id, acceptNew),
+    acceptNew ? "Conflict resolved: the new reading replaced the confirmed one." : "Conflict resolved: the confirmed value was kept.");
+  if (result) await refreshBackendIntel();
+}
+
+async function backendAsk(question) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  const text = String(question || "").trim();
+  if (!text) { toast("Ask a question first."); return; }
+  ui.backend.chatBusy = true;
+  render();
+  try {
+    ui.backend.chatReply = await client.chat(campaign.id, text);
+  } catch (error) {
+    ui.backend.chatReply = { reply: backendErrorMessage(error), error: true, model_used: false };
+  } finally {
+    ui.backend.chatBusy = false;
+    render();
+  }
+}
+
+function backendPanel() {
+  const connected = isBackendConnected();
+  const children = [];
+  if (connected) {
+    const health = ui.backend.health || {};
+    const workspace = ui.backend.workspace || {};
+    const live = ui.backend.live || {};
+    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} over loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. One authoritative campaign memory; all advice is advisory.` }));
+    if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+
+    const gameWindow = workspace.window || null;
+    children.push(divider());
+    children.push(h("div", { class: "overline", text: "Game window (passive only)" }));
+    children.push(h("div", { class: "small", text: gameWindow ? `${gameWindow.title} — ${workspace.state || "attached"}` : "No game window selected. Open Call of War, or detect the game window." }));
+    const browserSelect = selectFrom([["chrome", "Google Chrome"], ["edge", "Microsoft Edge"], ["steam", "Steam"]], ui.backend.browser || workspace.browser || "chrome", (value) => { ui.backend.browser = value; }, { "aria-label": "Browser" });
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: () => backendDetectWindow() }, "Detect game window"),
+      h("button", { class: "quiet", onclick: () => backendListWindows() }, "List windows"),
+      browserSelect,
+      h("button", { class: "quiet", onclick: () => backendLaunchBrowser() }, "Open Call of War"),
+    ));
+    if (ui.backend.windows.length) {
+      children.push(h("div", { class: "pill-row" }, ...ui.backend.windows.slice(0, 12).map((item) => h("button", {
+        class: `tab ${gameWindow && item.handle === gameWindow.handle ? "active" : ""}`,
+        onclick: () => backendSelectWindow(item.handle),
+      }, `${String(item.title || "").slice(0, 28)}${item.game ? " ★" : ""}`))));
+    }
+
+    children.push(divider());
+    children.push(h("div", { class: "overline", text: "LiveRecon (continuous passive collection)" }));
+    children.push(h("div", { class: "small", text: `State: ${String(live.state || (live.running ? "observing" : "off"))}${live.session ? ` · session ${live.session}` : ""}${live.campaign ? " · round attached" : ""}` }));
+    children.push(h("div", { class: "figures" },
+      figure("Frames", live.frames_seen ?? 0, "seen"),
+      figure("Analysed", live.analyzed ?? 0, "read"),
+      figure("Provisional", live.provisional ?? 0, null),
+      figure("Conflicts", live.conflicts ?? 0, null, (live.conflicts ?? 0) > 0 ? "caution" : null),
+    ));
+    if (live.last_observation) children.push(h("div", { class: "tiny", text: String(live.last_observation).slice(0, 220) }));
+    if (live.lastError) children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: String(live.lastError).slice(0, 220) }));
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "green", onclick: () => backendLive("start") }, "Start LiveRecon"),
+      h("button", { class: "quiet", onclick: () => backendLive("pause") }, "Pause"),
+      h("button", { class: "quiet", onclick: () => backendLive("resume") }, "Resume"),
+      h("button", { class: "danger", onclick: () => backendLive("stop") }, "Stop"),
+    ));
+    children.push(h("div", { class: "tiny", text: "Capture reads only the visible game window (client area). It never clicks, types or reads game memory, and AI vision stays off." }));
+
+    children.push(divider());
+    const review = ui.backend.review || { records: [], conflicts: [], counts: {} };
+    children.push(h("div", { class: "overline", text: "Python intelligence review" }));
+    children.push(h("div", { class: "row-buttons" }, h("button", { class: "quiet", onclick: () => refreshBackendIntel() }, "Refresh review")));
+    const conflicts = review.conflicts || [];
+    if (conflicts.length) {
+      children.push(h("div", { class: "small", text: `${conflicts.length} open conflict(s): a later reading disagrees with a confirmed record.` }));
+      for (const conflict of conflicts.slice(0, 6)) {
+        children.push(h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: `${conflict.subject} · ${conflict.attribute || conflict.kind}` }),
+            h("div", { class: "tiny", text: `Confirmed ${conflict.confirmed_value ?? "—"} vs new ${conflict.new_value ?? "—"}` })),
+          h("button", { class: "quiet", onclick: () => backendResolveConflict(conflict, false) }, "Keep confirmed"),
+          h("button", { class: "brass", onclick: () => backendResolveConflict(conflict, true) }, "Use new")));
+      }
+    }
+    const pending = (review.records || []).filter((record) => !record.confirmed && !record.stale && record.status === "provisional").slice(0, 6);
+    if (pending.length) {
+      children.push(h("div", { class: "small", text: `${pending.length} provisional reading(s) to review` }));
+      for (const record of pending) {
+        children.push(h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: `${record.subject} · ${record.attribute || record.kind}` }),
+            h("div", { class: "tiny", text: `${record.value ?? "—"} · ${Math.round(Number(record.confidence || 0) * 100)}% confidence` })),
+          h("button", { class: "green", onclick: () => backendReviewRecord(record.id, { confirmed: true }, "Reading confirmed in Python.") }, "Confirm"),
+          h("button", { class: "quiet", onclick: () => backendReviewRecord(record.id, { action: "retire", reason: "Retired in the app" }, "Reading retired in Python.") }, "Retire")));
+      }
+    }
+    if (!conflicts.length && !pending.length) children.push(h("div", { class: "small muted", text: "No provisional reading or conflict is waiting for review." }));
+    children.push(h("div", { class: "tiny", text: "Confirming or retiring here changes the Python campaign memory; the browser copy is only a replica." }));
+
+    children.push(divider());
+    children.push(h("div", { class: "overline", text: "Ask the Cabinet (Python)" }));
+    const question = h("input", { type: "text", placeholder: "e.g. What should I do about Springfield?", "aria-label": "Question for the Cabinet", value: ui.backend.chatQuestion || "" });
+    question.addEventListener("input", (event) => { ui.backend.chatQuestion = event.target.value; });
+    children.push(h("div", { class: "form-row" }, question,
+      h("button", { class: "brass", disabled: ui.backend.chatBusy, onclick: () => backendAsk(question.value) }, ui.backend.chatBusy ? "Thinking…" : "Ask")));
+    if (ui.backend.chatReply) {
+      children.push(h("div", { class: "small secondary", style: "white-space:pre-wrap", text: ui.backend.chatReply.reply || "No answer." }));
+      if (!ui.backend.chatReply.error) children.push(h("div", { class: "tiny", text: ui.backend.chatReply.model_used
+        ? "Answered by the local text model from the stored records."
+        : "Answered from the stored records (rules only; no model call)." }));
+    }
+  } else if (native.hasNativeHost) {
+    children.push(h("div", { class: "small secondary", text: "The Python backend is not connected. The app is in Offline preview over its own store; nothing is uploaded." }));
+    if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "primary", disabled: ui.backend.busy, onclick: () => connectBackend(false) }, "Connect backend"),
+      h("button", { class: "quiet", disabled: ui.backend.busy, onclick: () => connectBackend(true) }, "Start Python backend"),
+    ));
+    children.push(h("div", { class: "tiny", text: "The desktop shell starts the Python sidecar on loopback with a per-launch token. No network or cloud service is used." }));
+  } else {
+    children.push(h("div", { class: "small secondary", text: "The Python backend runs beside the Windows 11 desktop app and is reached over loopback. This PWA stays offline-only; authenticated private iPhone pairing comes in a later phase." }));
+  }
+  return panel("Python Backend", backendLabel(), { status: connected ? (ui.backend.error ? "caution" : "sound") : "unknown" }, ...children);
+}
+
+function backendSettingsPanel() {
+  const connected = isBackendConnected();
+  const health = ui.backend.health || {};
+  const children = [];
+  if (connected) {
+    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} on loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. Data folder: ${health.dataFolder || "unknown"}.` }));
+    if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: () => backendSendRound() }, "Send Current Round to Python"),
+      h("button", { class: "quiet", onclick: () => backendLayout(false) }, "Show Dock Layout"),
+      h("button", { class: "quiet", onclick: () => disconnectBackend() }, "Disconnect"),
+      native.hasNativeHost ? h("button", { class: "danger", onclick: () => stopPythonBackend() }, "Stop Python Backend") : null,
+    ));
+    if (ui.backend.layout) {
+      children.push(h("div", { class: "tiny", text: ui.backend.layout.available
+        ? `Game rectangle ${(ui.backend.layout.game || []).join(",")} · sidebar ${(ui.backend.layout.sidebar || []).join(",")}`
+        : (ui.backend.layout.message || "Dock layout is computed on Windows.") }));
+    }
+    children.push(h("div", { class: "tiny", text: "The Python backend owns campaign memory. This browser copy is a synced replica; the offline JS engine remains the fallback when disconnected." }));
+  } else if (native.hasNativeHost) {
+    children.push(h("div", { class: "small secondary", text: `Not connected. The app is in Offline preview.${health.version ? ` Last connected version ${health.version}.` : ""}` }));
+    if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "primary", disabled: ui.backend.busy, onclick: () => connectBackend(false) }, "Connect backend"),
+      h("button", { class: "quiet", disabled: ui.backend.busy, onclick: () => connectBackend(true) }, "Start Python backend"),
+    ));
+  } else {
+    children.push(h("div", { class: "small secondary", text: "The Python backend runs beside the Windows 11 desktop app and is reached over loopback with a per-launch token. The PWA stays offline-only until private iPhone pairing is added." }));
+  }
+  return panel("Python Backend", backendLabel(), { status: connected ? "sound" : "unknown" }, ...children);
+}
+
 // MARK: - Start
 
 async function init() {
@@ -1652,6 +2400,7 @@ async function init() {
       ui.nativeInfo = info;
       if (ui.tab === "settings") render();
     }).catch(() => {});
+    connectBackend(false, true);
   }
   if (catalogue.loadError) toast(`Catalogue: ${catalogue.loadError}`);
 }

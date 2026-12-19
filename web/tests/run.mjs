@@ -369,6 +369,19 @@ function sampleCampaign() {
   for (const conflict of empty.conflicts) check(conflict.departments.length >= 2 && conflict.resolution.length > 0, "conflict is complete");
 }
 
+{
+  const campaign = sampleCampaign();
+  campaign.provinces = [
+    { id: engine.newId(), name: "Unknownia", isCapital: false, isUrban: false, morale: null, produces: null, terrain: "plains", buildings: [], isOwned: true, provenance: "observed", observedAt: new Date().toISOString() },
+    { id: engine.newId(), name: "Saxony", isCapital: false, isUrban: true, morale: 30, produces: "metal", terrain: "urban", buildings: [], isOwned: true, provenance: "observed", observedAt: new Date().toISOString() },
+  ];
+  const industry = engine.IndustryAdvisor.findings(campaign);
+  check(industry.some((finding) => finding.title.includes("Saxony")) && !industry.some((finding) => finding.title.includes("Unknownia")), "unknown morale is not treated as zero");
+  const briefing = engine.Cabinet.convene(campaign, Date.now(), catalogue);
+  const digest = engine.buildDigest(campaign, [], briefing);
+  check(digest.provincesNeedingAttention.length === 1 && digest.provincesNeedingAttention[0].name === "Saxony", "unknown morale is not flagged as critical");
+}
+
 // MARK: Ranking, outcomes, digest, dossier
 
 section("Ranking, outcomes, digest and dossier");
@@ -458,6 +471,99 @@ section("Ranking, outcomes, digest and dossier");
   check(dossier.findings.length === 2, "dossier names findings by evidence or name");
   check(dossier.findings.some((finding) => finding.title.includes("Industry at level 2")) && dossier.findings.some((finding) => finding.title.includes("ungarrisoned")), "dossier keeps the matching findings");
   check(dossier.buildings.length === 1 && dossier.buildings[0].level === 2, "dossier lists buildings with levels");
+}
+
+// MARK: Backend client
+
+section("Backend client");
+{
+  const backendSource = fs.readFileSync(path.join(root, "backend.js"), "utf8");
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const nativeSource = fs.readFileSync(path.join(root, "native.js"), "utf8");
+  check(appSource.includes('from "./backend.js"'), "the app imports the backend client");
+  check(sw.includes("./backend.js"), "the service worker caches the backend client");
+  check(nativeSource.includes("backendInfo") && nativeSource.includes("backendStart"), "the native bridge exposes the backend");
+  check(!/localStorage|sessionStorage/.test(backendSource), "the backend client keeps the token out of storage");
+  const { BackendClient, BackendError, connectFromHost } = await import("../backend.js");
+  const calls = [];
+  let reply = { ok: true, status: 200, body: { ok: true } };
+  const fakeFetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: reply.ok, status: reply.status, text: async () => JSON.stringify(reply.body ?? {}) };
+  };
+  const last = () => calls[calls.length - 1];
+  const client = new BackendClient({ baseUrl: "http://127.0.0.1:4567/", token: "tok-123", fetchImpl: fakeFetch });
+  check(client.connected === true && client.baseUrl === "http://127.0.0.1:4567", "the base url is normalised");
+  await client.health();
+  check(last().url === "http://127.0.0.1:4567/health" && last().init.method === "GET" && last().init.headers["X-LWC-Token"] === "tok-123", "health carries the token");
+  check(last().init.cache === "no-store" && last().init.body === undefined, "GET requests carry no body and no cache");
+  await client.createCampaign({ name: "Europe 22" });
+  check(last().url === "http://127.0.0.1:4567/v1/campaigns" && last().init.method === "POST" && last().init.headers["Content-Type"] === "application/json" && JSON.parse(last().init.body).name === "Europe 22", "campaign creation sends JSON");
+  await client.snapshot("uid with space");
+  check(last().url.endsWith("/v1/campaigns/uid%20with%20space/snapshot"), "snapshot encodes the campaign id");
+  await client.intelText("u", { text: "Springfield 63%" });
+  check(last().url.endsWith("/v1/campaigns/u/intel/text") && last().init.method === "POST", "intel text posts to the backend");
+  await client.reviewIntel("u", 12, { confirmed: true });
+  check(last().url.endsWith("/v1/campaigns/u/intel/12/confirm") && JSON.parse(last().init.body).confirmed === true, "review posts to the confirm endpoint");
+  await client.resolveConflict("u", 3, false);
+  check(last().url.endsWith("/v1/campaigns/u/conflicts/3/resolve") && JSON.parse(last().init.body).accept_new === false, "conflict resolution carries accept_new");
+  await client.briefing("u", "short");
+  check(last().url.endsWith("/v1/campaigns/u/briefing?level=short") && last().init.method === "GET", "briefing asks for the level");
+  await client.chat("u", "Why Springfield?");
+  check(last().url.endsWith("/v1/campaigns/u/advisor/chat") && JSON.parse(last().init.body).question === "Why Springfield?", "advisor chat sends the question");
+  await client.orders("u");
+  check(last().url.endsWith("/v1/campaigns/u/orders"), "orders are read per campaign");
+  await client.decideOrder("u", "order-1", { decision: "approve" });
+  check(last().url.endsWith("/v1/campaigns/u/orders/order-1/decision") && JSON.parse(last().init.body).decision === "approve", "order decisions post to the order");
+  await client.records("u", "player");
+  check(last().url.endsWith("/v1/campaigns/u/records/player"), "the player dossier has its own route");
+  await client.records("u", "province", "New York");
+  check(last().url.endsWith("/v1/campaigns/u/records/province/New%20York"), "record names are url-encoded");
+  await client.windows();
+  check(last().url.endsWith("/v1/windows"), "the visible window list is requested");
+  await client.detectWindow();
+  check(last().url.endsWith("/v1/workspace/detect") && last().init.method === "POST", "window detection is a POST");
+  await client.selectWindow(101);
+  check(last().url.endsWith("/v1/workspace/select") && JSON.parse(last().init.body).handle === 101, "window selection sends the handle");
+  await client.launchBrowser("edge");
+  check(last().url.endsWith("/v1/workspace/launch") && JSON.parse(last().init.body).browser === "edge", "browser launch sends the browser");
+  await client.workspaceLayout({ sidebarWidth: 460 });
+  check(last().url.endsWith("/v1/workspace/layout") && JSON.parse(last().init.body).sidebarWidth === 460, "layout requests carry the sidebar width");
+  await client.liveStart({ campaign: "u" });
+  check(last().url.endsWith("/v1/liverecon/start") && JSON.parse(last().init.body).campaign === "u", "LiveRecon start names the campaign");
+  await client.livePause();
+  check(last().url.endsWith("/v1/liverecon/pause"), "LiveRecon pauses");
+  await client.liveResume();
+  check(last().url.endsWith("/v1/liverecon/resume"), "LiveRecon resumes");
+  await client.liveStop();
+  check(last().url.endsWith("/v1/liverecon/stop"), "LiveRecon stops");
+  await client.liveStatus();
+  check(last().url.endsWith("/v1/liverecon/status"), "LiveRecon status is read");
+  await client.events(12, "u", 0);
+  check(last().url.endsWith("/v1/events?since=12&campaign=u"), "events carry since and campaign");
+  await client.events(12, "u", 5);
+  check(last().url.endsWith("/v1/events?since=12&campaign=u&wait=5"), "events carry the long-poll wait");
+  reply = { ok: false, status: 400, body: { error: "A round name is required." } };
+  let failed = null;
+  try { await client.createCampaign({}); } catch (error) { failed = error; }
+  check(failed instanceof BackendError && failed.message === "A round name is required." && failed.status === 400, "backend errors keep their message and status");
+  const broken = new BackendClient({ baseUrl: "http://127.0.0.1:1", token: "t", fetchImpl: async () => { throw new Error("connect ECONNREFUSED"); } });
+  let network = null;
+  try { await broken.health(); } catch (error) { network = error; }
+  check(network instanceof BackendError && network.message.includes("Cannot reach the Python backend"), "network failures become a plain message");
+  const offline = new BackendClient({});
+  let missing = null;
+  try { await offline.health(); } catch (error) { missing = error; }
+  check(missing instanceof BackendError && missing.message.includes("not connected"), "an unconfigured client reports not connected");
+  check((await connectFromHost({ hasNativeHost: false })) === null, "no connection without the desktop shell");
+  reply = { ok: true, status: 200, body: { ok: true, version: "0.1.0" } };
+  let starts = 0;
+  const starter = { hasNativeHost: true, backendInfo: async () => null, backendStart: async () => { starts += 1; return { baseUrl: "http://127.0.0.1:9999", token: "tok-999" }; } };
+  const started = await connectFromHost(starter, { start: true, fetchImpl: fakeFetch });
+  check(started && started.client instanceof BackendClient && started.client.token === "tok-999" && started.health.version === "0.1.0" && starts === 1, "connectFromHost starts the sidecar when asked");
+  const running = { hasNativeHost: true, backendInfo: async () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok-999" }), backendStart: async () => { starts += 1; return null; } };
+  const attached = await connectFromHost(running, { start: true, fetchImpl: fakeFetch });
+  check(attached && attached.client.token === "tok-999" && starts === 1, "connectFromHost uses the running backend without restarting it");
 }
 
 // MARK: Native bridge protocol

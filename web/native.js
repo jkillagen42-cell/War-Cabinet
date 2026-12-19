@@ -61,4 +61,10 @@ export const native = {
   openDataFolder: () => call("openDataFolder"),
   /** Opens the releases page in the default browser. */
   openReleases: (url) => call("openReleases", { url }),
+  /** The Python backend's loopback address and token, or null when it is not connected. */
+  backendInfo: () => call("backend"),
+  /** Asks the desktop shell to start the Python backend. Resolves { baseUrl, token }. */
+  backendStart: () => call("backendStart"),
+  /** Asks the desktop shell to stop the Python backend. */
+  backendStop: () => call("backendStop"),
 };

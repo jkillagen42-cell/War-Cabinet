@@ -20,9 +20,11 @@ needed), so the user installs or unzips one thing and double-clicks.
 
 ## What the native shell adds over the PWA
 
-- Opens directly — **no PowerShell, no command prompt, no server**. The web
+- Opens directly — **no PowerShell, no command prompt, no server needed**. The web
   files are served to the window from a local virtual host
-  (`https://warcabinet.local`), mapped to the bundled `WebContent/` folder.
+  (`https://warcabinet.local`), mapped to the bundled `WebContent/` folder. An
+  optional Python backend sidecar runs on loopback only when connected from the
+  **Backend** menu (see `docs/BACKEND.md`).
 - **Native Save/Open dialogs** for export, import and restore (File menu and
   the app's own buttons).
 - **Automatic backups**: a timestamped backup is written whenever campaign data
@@ -35,7 +37,10 @@ needed), so the user installs or unzips one thing and double-clicks.
   the shared pasted-text extractor. No iPhone or Live Text needed.
 - Native window with menu, Start Menu entry and desktop shortcut, and an
   "Open Data Folder" item.
-- Full offline operation: everything is local; nothing leaves the PC.
+- Full offline operation: everything is local; nothing leaves the PC. **Backend →
+  Connect backend** is optional and connects the Python backend over loopback for
+  its authoritative campaign memory, automatic game-window detection and
+  continuous passive LiveRecon; without it the app stays in Offline preview.
 
 ## Data, version, updates and rollback
 

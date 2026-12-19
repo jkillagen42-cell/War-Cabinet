@@ -1617,7 +1617,7 @@ export const IndustryAdvisor = {
           })));
     }
 
-    for (const province of owned.filter((item) => item.morale < StrategyRules.watchMorale)) {
+    for (const province of owned.filter((item) => typeof item.morale === "number" && item.morale < StrategyRules.watchMorale)) {
       const critical = province.morale < StrategyRules.criticalMorale;
       findings.push(FINDING("Industry", `${province.name} morale at ${Math.trunc(province.morale)}%`,
         critical
@@ -2408,7 +2408,8 @@ export function buildDigest(campaign, orders, briefing = null) {
   });
 
   const attention = (campaign.provinces ?? [])
-    .filter((province) => province.isOwned && province.morale < StrategyRules.watchMorale)
+    .filter((province) => province.isOwned && typeof province.morale === "number"
+      && province.morale < StrategyRules.watchMorale)
     .sort((a, b) => a.morale - b.morale);
 
   return {

@@ -6,8 +6,10 @@
 - **iPhone engine** (the platform-independent sources, built for macOS and run):
   **197 checks, 0 failures**, including the critical-morale finding that was left
   unverified before.
-- **C# core** (the same rules, built and run with `tools/CoreVerify`): **92 checks,
-  0 failures**, including the parity comparison.
+- **C# core** (the same rules, built and run with `tools/CoreVerify`): the
+  latest recorded run in `docs/CHECKPOINT.md` reports **156 checks, 0 failures**
+  (an older note here said 92; re-run `tools/CoreVerify` to confirm the current
+  count), including the parity comparison.
 - **Cross-platform parity**: the Swift engine emitted 769 cases; the C# engine
   reproduced all **40,459 values with 0 mismatches** (catalogue, damage potential,
   battles, seeded random, Monte Carlo, cabinet findings and orders).
@@ -85,8 +87,23 @@
 - **Nothing ran on a real device**, iPhone or Windows.
 - **The IPA signing is on the device** through SideStore/AltStore with a free
   Apple ID, which means re-signing every 7 days.
-- **No learning from your decisions yet.** The campaign store keeps approved and
-  rejected orders, but the cabinet does not yet rank proposals using them.
+- **The Python backend integration is new and untested on Windows 11 here.**
+  The loopback API, schema-v10 order lifecycle, automatic window detection,
+  LiveRecon control and event-driven analysis passed their Python and web
+  checks, and the desktop shell compiled on macOS; the sidecar, real Call of War
+  window capture, OCR and model chat have not been run on the target Windows 11
+  machine. The desktop package and PWA were not rebuilt or deployed for this
+  step. See `docs/BACKEND.md`.
+- **Order ranking learns only from recorded decisions and outcomes.**
+  `DecisionRanking` reweights proposed orders from approved, rejected, failed
+  and completed orders and from recorded outcomes; unknown outcomes count
+  neither way. The Python learning store, learned policy and Training Academy
+  are not yet connected to the app.
+- **The WinForms shell does not dock or collapse the game window itself yet.**
+  The Python backend can detect, select and launch the game window and compute
+  (and apply) its side-by-side rectangle, and the web app can control
+  LiveRecon; the Tk workspace still owns docking, the Ctrl+Alt+S restore hotkey
+  and fullscreen/collapse.
 
 ## What is not constrained
 

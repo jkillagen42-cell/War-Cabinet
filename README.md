@@ -1,6 +1,6 @@
 # War Cabinet
 
-A strategic command centre for **Call of War**. Three applications share one engine, one unit catalogue and one set of advisor rules:
+A strategic command centre for **Call of War**. Four client shells share one engine, one unit catalogue and one set of advisor rules, and the Windows desktop app and web app can connect over loopback to the original Python backend for authoritative campaign memory:
 
 | Platform | Folder | Stack |
 | --- | --- | --- |
@@ -9,6 +9,8 @@ A strategic command centre for **Call of War**. Three applications share one eng
 | Web / PWA + Windows 11 desktop | `web/` | Plain ES-module web app; installable offline PWA on GitHub Pages; the same files hosted by a WinForms + WebView2 shell (`windows/WarCabinet.Desktop/`) |
 
 A deterministic cabinet of eleven generals reads game screenshots, keeps a persistent campaign database, simulates battles, and drafts orders. **Nothing acts on its own.** Every game-changing action waits for the Supreme Commander's approval, and is then carried out by the player through guided steps.
+
+**Optional Python backend:** the Windows 11 desktop app can start the original Python War Cabinet backend (`local-war-cabinet-core`) as a loopback-only sidecar. It then owns the campaign memory, the briefing, the order lifecycle, automatic game-window detection and continuous passive LiveRecon; the web app stays fully usable offline without it. See [docs/BACKEND.md](docs/BACKEND.md).
 
 ## Install without FreeMilk or a Mac
 
