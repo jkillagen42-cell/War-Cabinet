@@ -55,7 +55,10 @@ const ui = {
     review: null, windows: [], lastSyncAt: null, wantLive: true, startingLive: false,
     busy: false, browser: "chrome", pasteOutcome: null, chatQuestion: "", chatReply: null,
     chatBusy: false, layout: null, campaignCount: 0, cycle: null, clock: null,
+    diagnostics: null, diagnosticsAt: null, diagnosticsBusy: false,
   },
+  updates: { info: null, error: "", busy: false, installBusy: false, result: null },
+  environment: { info: null, error: "", busy: false },
 };
 
 let store = defaultStore();
@@ -442,6 +445,7 @@ function continuousCyclePanel(campaign) {
       figure("Read", observed, "last observation"),
       figure("Fresh", fresh.status === "sound" ? "yes" : fresh.status === "caution" ? "aging" : "stale", null, fresh.status)),
     h("div", { class: "tiny", text: fresh.text }),
+    observedClockForm(clock),
     h("div", { class: "row" },
       h("div", { class: "grow small", text: live.running
         ? `Live observation is ${String(live.state || "observing")}${live.screen_label ? ` on ${live.screen_label}` : ""}.`
@@ -537,6 +541,7 @@ function cabinetView() {
   const campaign = activeCampaign();
   const briefing = campaign.briefing;
   const fragment = document.createDocumentFragment();
+  if (isBackendConnected() && ui.backend.cycle) fragment.append(ministryPassPanel());
   if (!briefing) {
     fragment.append(emptyState("♟", "The cabinet has not met",
       "Convene the cabinet to have all eleven departments read your campaign and submit findings."));
@@ -833,6 +838,7 @@ function intelView() {
   }
   const orders = activeOrders();
   fragment.append(backendPanel());
+  if (isBackendConnected()) fragment.append(diagnosticsPanel());
 
   // Provinces
   if (campaign.provinces.length) {
@@ -1650,6 +1656,8 @@ function settingsView() {
       native.hasNativeHost ? h("button", { onclick: () => native.openDataFolder().catch(() => {}) }, "Open data folder") : null)));
 
   fragment.append(backendSettingsPanel());
+  fragment.append(backendEnvironmentPanel());
+  fragment.append(updateCenterPanel());
 
   const stopBox = h("input", {
     type: "checkbox", checked: store.settings.emergencyStopEngaged,
@@ -1942,6 +1950,7 @@ function applyBackendConnection(connection) {
   syncBackendAll().then(() => {
     ensureBackendLive();
     refreshContinuousCycle().catch(() => {});
+    refreshDiagnostics(false).catch(() => {});
   }).catch((error) => {
     ui.backend.error = backendErrorMessage(error);
     render();
@@ -2205,6 +2214,10 @@ async function pollBackend() {
     }
     if (changed) quietRender();
     refreshContinuousCycle().catch(() => {});
+    const nowMs = Date.now();
+    if (!ui.backend.diagnosticsAt || nowMs - ui.backend.diagnosticsAt > 5000) {
+      refreshDiagnostics(false).catch(() => {});
+    }
   } finally {
     ui.backend.polling = false;
   }
@@ -2546,6 +2559,281 @@ function backendSettingsPanel() {
   return panel("Python Backend", backendLabel(), { status: connected ? "sound" : "unknown" }, ...children);
 }
 
+// MARK: - Diagnostics, ministries, dependencies and Update Center
+
+function observedClockForm(clock) {
+  const dayInput = h("input", { type: "number", min: "1", max: "100000", "aria-label": "Observed game day", placeholder: "Game day", value: clock.gameDay != null ? String(clock.gameDay) : "" });
+  const speedInput = h("input", { type: "number", min: "0.1", max: "100", step: "0.1", "aria-label": "Observed game speed", placeholder: "Speed, e.g. 2", value: clock.gameSpeed != null ? String(clock.gameSpeed) : "" });
+  return h("div", { class: "form-row" }, dayInput, speedInput,
+    h("button", { class: "quiet", onclick: () => saveObservedClock(dayInput.value, speedInput.value) }, "Record clock"));
+}
+
+async function saveObservedClock(dayValue, speedValue) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  const body = {};
+  const day = Number(dayValue);
+  if (Number.isFinite(day) && day >= 1) body.gameDay = Math.trunc(day);
+  const speed = Number(speedValue);
+  if (Number.isFinite(speed) && speed > 0) body.gameSpeed = speed;
+  if (!Object.keys(body).length) { toast("Enter the game day or speed shown in the game."); return; }
+  const result = await backendAction(() => client.setClock(campaign.id, body), "Game clock recorded.");
+  if (result) { ui.backend.clock = result; render(); }
+}
+
+async function refreshDiagnostics(renderNow = true) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign || ui.backend.diagnosticsBusy) return;
+  ui.backend.diagnosticsBusy = true;
+  try {
+    ui.backend.diagnostics = await client.diagnostics(campaign.id);
+    ui.backend.diagnosticsAt = Date.now();
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  } finally {
+    ui.backend.diagnosticsBusy = false;
+  }
+  if (renderNow) render();
+}
+
+function bytesLabel(value) {
+  const bytes = Number(value) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function diagnosticsPanel() {
+  const connected = isBackendConnected();
+  const diag = ui.backend.diagnostics;
+  const children = [];
+  if (!connected && !diag) {
+    children.push(h("div", { class: "small muted", text: "Connect the Python backend to see live capture, recognition, database and advisor diagnostics." }));
+    return panel("Diagnostics", "Not connected", { status: "unknown" }, ...children);
+  }
+  if (!diag) {
+    children.push(h("div", { class: "small muted", text: "No diagnostics have been read yet." }));
+    children.push(h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh diagnostics"));
+    return panel("Diagnostics", "Live system", { status: "unknown" }, ...children);
+  }
+  const capture = diag.capture || {};
+  const windowInfo = capture.window || (diag.workspace || {}).window || null;
+  const live = diag.live || {};
+  const counts = diag.counts || {};
+  const screens = (diag.recognition || {}).screens || [];
+  const cycle = diag.cycle || null;
+  const database = diag.database || {};
+  const dependencies = diag.dependencies || {};
+  const errors = diag.errors || [];
+
+  children.push(h("div", { class: "overline", text: "Game window and capture" }));
+  children.push(h("div", { class: "small", text: windowInfo ? `${windowInfo.title} — ${windowInfo.process || ""} · ${capture.state || "attached"}` : "No Call of War window detected yet." }));
+  children.push(h("div", { class: "small secondary", text: `Capture: ${capture.method || "client area"} · LiveRecon: ${String(live.state || "off")}${live.session ? ` · session ${live.session}` : ""}` }));
+  children.push(h("div", { class: "figures" },
+    figure("Frames", capture.framesSeen ?? 0, "seen"),
+    figure("Analysed", capture.analyzed ?? 0, "read"),
+    figure("Errors", capture.errors ?? 0, null, (capture.errors ?? 0) > 0 ? "caution" : null),
+    figure("Dropped", capture.dropped ?? 0, "old frames")));
+  children.push(h("div", { class: "tiny", text: capture.lastSuccess ? `${capture.lastSuccess}${capture.lastSuccessAt ? ` · ${relativeTime(capture.lastSuccessAt)}` : ""}` : "No successful capture yet." }));
+  if (capture.lastObservation) children.push(h("div", { class: "tiny", text: String(capture.lastObservation).slice(0, 200) }));
+
+  children.push(divider());
+  children.push(h("div", { class: "overline", text: "Recognition results" }));
+  if (screens.length) {
+    for (const screen of screens.slice(0, 6)) {
+      children.push(h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: `${screen.screen || "unknown"} · ${screen.status || "no_records"}` }),
+          h("div", { class: "tiny", text: `${screen.note || screen.method || ""}${screen.observed_at ? ` · ${relativeTime(screen.observed_at)}` : ""}`.trim() }))));
+    }
+  } else {
+    children.push(h("div", { class: "small muted", text: "No screen has been read yet." }));
+  }
+
+  children.push(divider());
+  children.push(h("div", { class: "overline", text: "Saved intelligence and database" }));
+  children.push(h("div", { class: "figures" },
+    figure("Intel", counts.intel ?? 0, "records"),
+    figure("Provisional", counts.provisional ?? 0, null),
+    figure("Conflicts", counts.conflicts ?? 0, null, (counts.conflicts ?? 0) > 0 ? "caution" : null),
+    figure("Armies", counts.armies ?? 0, "formations")));
+  children.push(h("div", { class: "tiny", text: `Provinces ${counts.provinces ?? 0} · economy metrics ${counts.economyMetrics ?? 0} · screens logged ${counts.screensLogged ?? 0} · orders ${counts.orders ?? 0} (${counts.openOrders ?? 0} open)` }));
+  children.push(h("div", { class: "tiny", text: `Database schema ${database.schema ?? "?"} · ${bytesLabel(database.sizeBytes)} · ${database.backups ?? 0} backup(s) · last report ${database.lastReportAt ? relativeTime(database.lastReportAt) : "none"}` }));
+
+  children.push(divider());
+  children.push(h("div", { class: "overline", text: "Ministry and advisor activity" }));
+  if (cycle) {
+    const verification = cycle.verification || {};
+    children.push(h("div", { class: "small", text: cycle.chiefSummary || "No summary." }));
+    children.push(h("div", { class: "tiny", text: `Inspector General: ${verification.verdict || "not run"} — ${verification.verified ?? 0} verified of ${verification.checked ?? 0} checked${verification.downgraded ? `, ${verification.downgraded} downgraded` : ""}.` }));
+    children.push(h("div", { class: "tiny", text: `Last pass ${cycle.createdAt ? relativeTime(cycle.createdAt) : "unknown"} · ${(cycle.ministries || []).filter((item) => item.findings > 0).length} ministries with findings${cycle.advisoryOnly ? " · advisory only" : ""}.` }));
+  } else {
+    children.push(h("div", { class: "small muted", text: "No ministry pass has run yet." }));
+  }
+
+  children.push(divider());
+  children.push(h("div", { class: "overline", text: "Dependencies and errors" }));
+  const tesseract = dependencies.tesseractFound ? (dependencies.tesseractPath || "found") : `not found (configured: ${dependencies.tesseractConfigured || "tesseract"})`;
+  children.push(h("div", { class: "tiny", text: `Python ${dependencies.python || "?"} · pillow ${dependencies.pillow ? "yes" : "no"} · pytesseract ${dependencies.pytesseract ? "yes" : "no"} · Tesseract ${tesseract}` }));
+  children.push(h("div", { class: "tiny", text: `Local text model: ${dependencies.modelAvailable ? `available at ${dependencies.ollamaUrl}` : "not configured (rules-only chat)"}` }));
+  if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+  if (errors.length) {
+    for (const message of errors.slice(0, 4)) {
+      children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: String(message).slice(0, 220) }));
+    }
+  } else {
+    children.push(h("div", { class: "tiny", text: "No error reported." }));
+  }
+  children.push(h("div", { class: "row-buttons" },
+    h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh diagnostics"),
+    h("button", { class: "quiet", onclick: () => { ui.tab = "settings"; render(); } }, "Update Center")));
+  return panel("Diagnostics", "Live system", { status: errors.length || ui.backend.error ? "caution" : "sound" }, ...children);
+}
+
+function ministryPassPanel() {
+  const cycle = ui.backend.cycle;
+  if (!cycle) return h("div", {});
+  const verification = cycle.verification || {};
+  const ministryRows = [];
+  const findings = [];
+  for (const ministry of cycle.ministries || []) {
+    const items = ministry.findings || [];
+    if (items.length) ministryRows.push({ department: ministry.department, count: items.length });
+    for (const item of items) findings.push(item);
+  }
+  const rank = { critical: 0, caution: 1, unknown: 2, sound: 3 };
+  const ordered = findings.slice().sort((a, b) => {
+    const diff = (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9);
+    return diff !== 0 ? diff : Number(b.confidence || 0) - Number(a.confidence || 0);
+  });
+  return panel("Ministry Pass", "Continuous · event driven", { status: verification.verdict === "verified" ? "sound" : verification.verdict === "unsupported" ? "caution" : "unknown" },
+    h("div", { class: "small secondary", text: "Every ministry reads campaign memory when new intelligence arrives. The Inspector General verifies the evidence before the Chief of Staff consolidates a report." }),
+    h("div", { class: "tiny", text: `Inspector General: ${verification.verdict || "not run"} — ${verification.verified ?? 0} verified of ${verification.checked ?? 0} checked${verification.downgraded ? `, ${verification.downgraded} downgraded` : ""}.` }),
+    ministryRows.length ? h("div", { class: "pill-row" }, ...ministryRows.map((item) => h("span", { class: "badge unknown", text: `${item.department} · ${item.count}` }))) : null,
+    ordered.length ? divider() : null,
+    ...ordered.slice(0, 6).map((item) => h("div", { class: "row" },
+      h("div", { class: "grow" },
+        h("div", { class: "title", text: item.title }),
+        h("div", { class: "tiny", text: `${engine.DEPARTMENT_SHORT[item.department] ?? item.department} · ${item.severity} · ${item.verified ? "verified" : "not verified"}${item.verificationNote ? ` · ${item.verificationNote}` : ""}` })))),
+    h("div", { class: "row-buttons" }, h("button", { class: "quiet", onclick: () => refreshContinuousCycle().then(() => render()) }, "Refresh pass")));
+}
+
+function backendEnvironmentPanel() {
+  const env = ui.environment.info;
+  const children = [];
+  if (!native.hasNativeHost) {
+    children.push(h("div", { class: "small secondary", text: "Python and OCR dependencies are managed by the Windows desktop app. In the browser PWA there is nothing to install." }));
+    return panel("Backend Dependencies", "Automatic setup", {}, ...children);
+  }
+  if (env) {
+    children.push(h("div", { class: "small secondary", text: `Python: ${env.python?.found ? `${env.python.version || "found"} (${env.python.file || ""})` : "not found"} · pillow/pytesseract: ${env.packages?.ready ? "ready" : "missing"} · Tesseract OCR: ${env.tesseract?.found ? env.tesseract.path : "not found"}` }));
+    if (env.note) children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: env.note }));
+  } else {
+    children.push(h("div", { class: "small secondary", text: "The desktop shell can check and install Python, pillow, pytesseract and Tesseract OCR automatically before starting the backend." }));
+  }
+  if (ui.environment.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.environment.error }));
+  children.push(h("div", { class: "row-buttons" },
+    h("button", { class: "quiet", disabled: ui.environment.busy, onclick: () => checkEnvironment() }, "Check dependencies"),
+    h("button", { class: "brass", disabled: ui.environment.busy, onclick: () => installEnvironment() }, ui.environment.busy ? "Installing…" : "Install / repair dependencies")));
+  children.push(h("div", { class: "tiny", text: "Uses winget for missing Python or Tesseract OCR and pip --user for pillow and pytesseract. Nothing is installed while the optional backend is not used." }));
+  return panel("Backend Dependencies", "Automatic setup", { status: env?.packages?.ready ? "sound" : "unknown" }, ...children);
+}
+
+async function checkEnvironment() {
+  if (!native.hasNativeHost) return;
+  ui.environment.busy = true;
+  ui.environment.error = "";
+  render();
+  try {
+    ui.environment.info = await native.environment();
+  } catch (error) {
+    ui.environment.error = String(error?.message || error);
+  } finally {
+    ui.environment.busy = false;
+    render();
+  }
+}
+
+async function installEnvironment() {
+  if (!native.hasNativeHost) return;
+  ui.environment.busy = true;
+  ui.environment.error = "";
+  render();
+  try {
+    const result = await native.setupDependencies();
+    ui.environment.info = result?.environment ?? null;
+    if (result && !result.ok) ui.environment.error = result?.environment?.note || "Dependencies could not be installed.";
+    if (result?.ok) toast("Backend dependencies are ready.");
+  } catch (error) {
+    ui.environment.error = String(error?.message || error);
+  } finally {
+    ui.environment.busy = false;
+    render();
+  }
+}
+
+function updateCenterPanel() {
+  const info = ui.updates.info;
+  const children = [];
+  children.push(h("div", { class: "small secondary", text: `This build is War Cabinet ${APP_VERSION}. ${native.hasNativeHost ? "Updates are checked on GitHub and installed only when the SHA-256 checksum matches; campaign data is kept in the data folder." : "In the browser PWA, updates arrive through GitHub Pages; use the Releases page for desktop builds."}` }));
+  if (ui.updates.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.updates.error }));
+  if (ui.updates.result?.ok) children.push(h("div", { class: "small", style: "color:var(--signal-green)", text: ui.updates.result.message || "Update installer started." }));
+  if (info?.ok) {
+    children.push(h("div", { class: "tiny", text: `Latest release: ${info.name || info.latestTag || "unknown"}${info.prerelease ? " (pre-release)" : ""}${info.available ? " — update available" : " — up to date"}` }));
+    if (info.notes) children.push(h("div", { class: "tiny", style: "white-space:pre-wrap", text: info.notes.split(/\r?\n/).slice(0, 8).join("\n").slice(0, 800) }));
+    if (info.checksum === false) children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: "No SHA-256 checksum was published for this release, so automatic installation is disabled; use the release page." }));
+  }
+  if (native.hasNativeHost) {
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { class: "brass", disabled: ui.updates.busy || ui.updates.installBusy, onclick: () => checkForUpdates() }, ui.updates.busy ? "Checking…" : "Check for updates"),
+      info?.ok && info.available && info.checksum && !info.prerelease
+        ? h("button", { class: "green", disabled: ui.updates.installBusy || ui.updates.busy, onclick: () => installUpdate() }, ui.updates.installBusy ? "Downloading and verifying…" : "Install verified update")
+        : null,
+      info?.ok && info.releaseUrl ? h("button", { class: "quiet", onclick: () => window.open(info.releaseUrl, "_blank", "noopener") }, "Open release page") : null));
+    if (info?.ok && info.available && info.prerelease) children.push(h("div", { class: "tiny", text: "This is a pre-release build; install it from the release page if it is the development build you are testing." }));
+  } else {
+    children.push(h("div", { class: "row-buttons" },
+      h("button", { onclick: () => window.open(RELEASES_URL, "_blank", "noopener") }, "Open releases")));
+  }
+  return panel("Update Center", "Verified updates", { status: info?.ok ? (info.available ? "caution" : "sound") : "unknown" }, ...children);
+}
+
+async function checkForUpdates() {
+  if (!native.hasNativeHost) return;
+  ui.updates.busy = true;
+  ui.updates.error = "";
+  ui.updates.info = null;
+  render();
+  try {
+    ui.updates.info = await native.checkUpdates();
+  } catch (error) {
+    ui.updates.error = String(error?.message || error);
+  } finally {
+    ui.updates.busy = false;
+    render();
+  }
+}
+
+async function installUpdate() {
+  const info = ui.updates.info;
+  if (!native.hasNativeHost || !info?.ok || !info.latestTag) return;
+  ui.updates.installBusy = true;
+  ui.updates.error = "";
+  render();
+  try {
+    const result = await native.installUpdate(info.latestTag);
+    ui.updates.result = result;
+    if (result && !result.ok) ui.updates.error = result.error || "The update could not be installed.";
+  } catch (error) {
+    ui.updates.error = String(error?.message || error);
+  } finally {
+    ui.updates.installBusy = false;
+    render();
+  }
+}
+
 // MARK: - Start
 
 async function init() {
@@ -2592,6 +2880,8 @@ if (typeof window !== "undefined") {
       native.restore()
         .then((file) => { if (file) applyImportedText(file.text, `Restored ${file.name}.`); })
         .catch((error) => toast(String(error.message || error)));
+    } else if (action === "backendReady") {
+      if (!isBackendConnected()) connectBackend(false, true);
     } else if (action === "reload") render();
   };
 }

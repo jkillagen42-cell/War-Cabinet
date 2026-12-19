@@ -67,4 +67,12 @@ export const native = {
   backendStart: () => call("backendStart"),
   /** Asks the desktop shell to stop the Python backend. */
   backendStop: () => call("backendStop"),
+  /** The desktop shell's view of Python, pillow/pytesseract and Tesseract OCR. */
+  environment: () => call("environment"),
+  /** Asks the desktop shell to install any missing backend dependencies. */
+  setupDependencies: () => call("setupDependencies"),
+  /** Checks GitHub releases for a verified desktop update. */
+  checkUpdates: () => call("updatesCheck"),
+  /** Downloads, verifies and runs a release installer. Resolves the shell's report. */
+  installUpdate: (tag) => call("updatesInstall", { tag }),
 };

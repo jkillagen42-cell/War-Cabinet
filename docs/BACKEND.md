@@ -31,6 +31,40 @@ AI vision off).
 **Backend → Disconnect backend** stops the sidecar; the app returns to Offline
 preview with its local copy. The sidecar also exits with the desktop app.
 
+**One-click startup and dependencies:** **Backend → Start backend with War
+Cabinet** starts the sidecar (and reconnects the page) on every launch. On the
+first connect, the desktop shell checks Python 3, pillow, pytesseract and
+Tesseract OCR; missing ones are installed with winget (`Python.Python.3.12`,
+`UB-Mannheim.TesseractOCR`) and `pip install --user`. **Backend → Install
+backend dependencies…** runs the same check on demand. Settings → Backend
+Dependencies shows the same state from the app.
+
+## Diagnostics, Update Center and rollback
+
+- **Diagnostics panel (Intel tab):** shows the detected game window, capture
+  method and live state, frames/analysed/errors, last successful capture,
+  recent recognition results, saved intelligence counts, database schema/size and
+  backups, ministry and Inspector General activity, dependencies and errors. It
+  reads `GET /v1/campaigns/{uid}/diagnostics` and refreshes while the tab is
+  open; the data comes from the running backend only.
+- **Update Center (Settings):** checks GitHub releases, shows the latest
+  version and notes, and installs a stable update only when the installer's
+  SHA-256 checksum matches (GitHub asset digest or the published
+  `SHA256SUMS.txt`). The verified installer is saved under
+  `%LOCALAPPDATA%\WarCabinet\Desktop\updates`, the sidecar is stopped, the
+  per-user installer runs silently, the app closes, and the installer reopens
+  the app; campaign data in both data folders is kept. By default it checks
+  `jkillagen42-cell/war-cabinet-app`; set `releasesRepo` (and optionally
+  `updatesToken`) in `backend.json` to check a private development repository.
+  Pre-release builds are offered through the release page rather than installed
+  automatically.
+- **Private development builds:** the desktop workflow on the private
+  `War-Cabinet` repository publishes its release as a pre-release
+  (`v<version>-desktop-win11`) with the installer, portable zip and
+  `SHA256SUMS.txt`; the public `war-cabinet-app` 1.0.1 release stays in place
+  as the rollback option. The 1.1.0 web files are not yet deployed to the
+  public PWA.
+
 ## What is stored where
 
 - Campaign memory, intel, orders and history: `%LOCALAPPDATA%\LocalWarCabinet\cabinet.db`

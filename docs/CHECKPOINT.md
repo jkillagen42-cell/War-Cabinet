@@ -17,6 +17,17 @@
 | Tests | `War Cabinet MobileTests/EngineTests.swift`, `windows/WarCabinet.Core.Tests/`, `web/tests/run.mjs` | Swift XCTest (compiled for the simulator), xUnit suite, Node web tests (1,737 checks) |
 | CI | `.github/workflows/build.yml` (iPhone IPA), `windows.yml` (Windows companion), `web.yml` (web tests), `pages.yml` (verify + GitHub Pages deploy), `desktop.yml` (verify + Windows desktop package and release) | |
 
+## Windows observation development build (2026-12-19, working tree)
+
+- **Diagnostics panel:** Intel tab panel reading `GET /v1/campaigns/{uid}/diagnostics` — detected window, capture method/state, LiveRecon counters, last successful capture, recent recognition results, saved intelligence counts, database schema/size/backups, ministry and Inspector General activity, dependency status and errors.
+- **Automatic game clock:** recognised text (pasted and LiveRecon OCR) records the in-game day and speed; the Command screen has a small form to record the game day/speed when OCR cannot read them; freshness uses the last observation time.
+- **Ministry pass panel:** Cabinet tab shows the continuous ministry findings with the Inspector General's verified/downgraded counts; Command tab shows the Chief of Staff report.
+- **Backend dependencies and one-click startup:** the desktop shell's Backend menu adds **Start backend with War Cabinet** and **Install backend dependencies…**; the shell resolves Python, installs missing `pillow`/`pytesseract` with pip and missing Python/Tesseract with winget, passes Tesseract through `LWC_TESSERACT_CMD`, and notifies the page when the backend starts. Settings adds Backend Dependencies and Update Center panels.
+- **Update Center:** checks GitHub releases, verifies the installer SHA-256 (asset digest or `SHA256SUMS.txt`), downloads to `updates\`, stops the sidecar, runs the per-user installer silently (Inno Setup closes the app and reopens it) and keeps both data folders. Pre-releases are linked to the release page instead of auto-installed. Default repository is the public app repo; `releasesRepo`/`updatesToken` in `backend.json` allow the private repository.
+- **Private development release:** the desktop workflow on the private repository marks its release as a pre-release; the 1.0.1 releases stay as rollback. The installer now closes a running app and reopens the app after a silent install.
+- **Verified on this machine:** `node web/tests/run.mjs` **PASS 1,787 checks**; desktop shell rebuilt with 0 errors (one pre-existing WindowsBase warning); Python `test_api.py` **112/112**, `test_cycle.py` **24/24**, `test_adapter.py` **23/23**, `test_workspace_api.py` **25/25**.
+- **Not yet verified on Windows 11:** real automatic window detection and capture, continuous LiveRecon/OCR, dependency installation, Update Center download/install and the installer's silent restart. Nothing here is gameplay verification until those run on the target PC.
+
 ## Backend integration (working tree, 2026-12-19 — not pushed or released)
 
 - **Version files:** `web/version.json`, `web/package.json`, `web/sw.js` and `web/app.js` moved to **1.1.0** so the service worker swaps its cached shell. The pushed Pages deployment and desktop release remain **1.0.1**.

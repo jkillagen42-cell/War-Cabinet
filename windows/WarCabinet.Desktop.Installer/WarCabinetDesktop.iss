@@ -28,6 +28,7 @@ OutputBaseFilename=WarCabinetDesktopSetup-{#AppVersion}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UninstallDisplayIcon={app}\{#AppExe}
@@ -50,7 +51,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: quicklaunchicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Run {#AppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExe}"; Description: "Run {#AppName}"; Flags: nowait postinstall
+; Runs again after a silent in-app update, so the app reopens by itself.
 
 ; Data in %LOCALAPPDATA%\WarCabinet\Desktop (the WebView2 profile and the
 ; backups) is deliberately left in place on uninstall: removing the app must

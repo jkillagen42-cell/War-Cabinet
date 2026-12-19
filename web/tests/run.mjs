@@ -566,6 +566,14 @@ section("Backend client");
   check(last().url.endsWith("/v1/events?since=12&campaign=u"), "events carry since and campaign");
   await client.events(12, "u", 5);
   check(last().url.endsWith("/v1/events?since=12&campaign=u&wait=5"), "events carry the long-poll wait");
+  await client.diagnostics("u");
+  check(last().url.endsWith("/v1/campaigns/u/diagnostics"), "diagnostics are read for the campaign");
+  await client.cycleReport("u");
+  check(last().url.endsWith("/v1/campaigns/u/cycle"), "the continuous cycle report is read");
+  await client.setClock("u", { gameDay: 12, gameSpeed: 2 });
+  check(last().url.endsWith("/v1/campaigns/u/clock") && JSON.parse(last().init.body).gameDay === 12, "the game clock is recorded");
+  check(appSource.includes("Update Center") && appSource.includes("Diagnostics"), "the app has diagnostics and update center panels");
+  check(nativeSource.includes("checkUpdates") && nativeSource.includes("environment"), "the native bridge exposes environment and updates");
   reply = { ok: false, status: 400, body: { error: "A campaign name is required." } };
   let failed = null;
   try { await client.createCampaign({}); } catch (error) { failed = error; }

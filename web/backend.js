@@ -133,6 +133,9 @@ export class BackendClient {
   setClock(uid, data) {
     return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/clock`, data ?? {});
   }
+  diagnostics(uid) {
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/diagnostics`);
+  }
 
   // ------------------------------------------------------------------ events
   events(since = 0, campaign = null, wait = 0) {

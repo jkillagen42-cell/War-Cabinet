@@ -36,6 +36,8 @@ jobs:
         run: cmp shared/unit-catalogue.txt web/unit-catalogue.txt
       - name: Run the web engine tests
         run: node web/tests/run.mjs
+      - name: Check the web app scripts parse
+        run: node --check web/app.js && node --check web/engine.js && node --check web/backend.js && node --check web/native.js && node --check web/sw.js
 
   desktop:
     name: Windows 11 host, installer and portable
@@ -110,6 +112,7 @@ jobs:
         with:
           tag_name: v${{ env.APP_VERSION }}-desktop-win11
           name: War Cabinet Desktop ${{ env.APP_VERSION }} (Windows 11)
+          prerelease: ${{ github.repository != 'jkillagen42-cell/war-cabinet-app' }}
           body: |
             Windows 11 desktop app for War Cabinet: the same web app as the GitHub Pages PWA, hosted by a native WebView2 window.
 

@@ -1,7 +1,10 @@
 using System.Diagnostics;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -55,7 +58,29 @@ internal sealed class MainForm : Form
     private ToolStripMenuItem? _backendStatusItem;
     private ToolStripMenuItem? _connectBackendItem;
     private ToolStripMenuItem? _disconnectBackendItem;
+    private ToolStripMenuItem? _autoStartBackendItem;
     private static readonly HttpClient HealthClient = new() { Timeout = TimeSpan.FromSeconds(4) };
+    private static readonly HttpClient NetClient = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient DownloadClient = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private string _pythonFile = "";
+    private string _pythonPrefix = "";
+    private string _pythonVersion = "";
+    private bool _packagesReady;
+    private bool _environmentReady;
+    private bool _tesseractInstallTried;
+    private string _tesseractPath = "";
+    private string _environmentNote = "";
+    private const string DefaultReleasesRepo = "jkillagen42-cell/war-cabinet-app";
+
+    /// <summary>Settings kept beside the backups; no token or credential is stored unless the player adds one.</summary>
+    private sealed class BackendConfig
+    {
+        public string Python { get; set; } = "";
+        public string Core { get; set; } = "";
+        public bool AutoStart { get; set; }
+        public string ReleasesRepo { get; set; } = DefaultReleasesRepo;
+        public string UpdatesToken { get; set; } = "";
+    }
 
     public MainForm()
     {
@@ -104,12 +129,17 @@ internal sealed class MainForm : Form
         _backendStatusItem = new ToolStripMenuItem("Backend: Offline preview") { Enabled = false };
         _connectBackendItem = new ToolStripMenuItem("Connect backend", null, async (_, _) => await ConnectBackendFromMenuAsync());
         _disconnectBackendItem = new ToolStripMenuItem("Disconnect backend", null, (_, _) => StopBackend()) { Enabled = false };
+        _autoStartBackendItem = new ToolStripMenuItem("Start backend with War Cabinet", null, (_, _) => ToggleAutoStart()) { CheckOnClick = true };
+        _autoStartBackendItem.Checked = LoadBackendConfig().AutoStart;
+        var installDependencies = new ToolStripMenuItem("Install backend dependencies…", null, async (_, _) => await InstallDependenciesFromMenuAsync());
         backend.DropDownItems.AddRange(new ToolStripItem[]
         {
             _backendStatusItem,
             new ToolStripSeparator(),
             _connectBackendItem,
             _disconnectBackendItem,
+            _autoStartBackendItem,
+            installDependencies,
         });
 
         var help = new ToolStripMenuItem("Help");
@@ -158,6 +188,8 @@ internal sealed class MainForm : Form
                 _ = HandleMessageAsync(json);
             };
             _web.CoreWebView2.Navigate($"https://{VirtualHost}/index.html");
+            if (LoadBackendConfig().AutoStart)
+                _ = StartBackendAsync();
         }
         catch (Exception error)
         {
@@ -282,6 +314,29 @@ internal sealed class MainForm : Form
                     StopBackend();
                     Reply(id, "true");
                     break;
+                case "environment":
+                    Reply(id, await EnvironmentJsonAsync());
+                    break;
+                case "setupDependencies":
+                {
+                    var ready = await EnsureEnvironmentAsync(true);
+                    var environment = await EnvironmentJsonAsync();
+                    Reply(id, "{\"ok\":" + (ready ? "true" : "false")
+                        + ",\"environment\":" + environment + "}");
+                    UpdateBackendMenu(_backendProcess is not null && !_backendProcess.HasExited
+                        ? "connected" : "offline");
+                    break;
+                }
+                case "updatesCheck":
+                    Reply(id, await CheckUpdatesJsonAsync());
+                    break;
+                case "updatesInstall":
+                {
+                    var tag = root.TryGetProperty("tag", out var tagElement)
+                        ? tagElement.GetString() ?? "" : "";
+                    Reply(id, await InstallUpdateJsonAsync(tag));
+                    break;
+                }
                 default:
                     Reply(id, "null");
                     break;
@@ -335,8 +390,8 @@ internal sealed class MainForm : Form
         UpdateBackendMenu("starting");
         try
         {
-            var settings = LoadBackendSettings();
-            var core = ResolveCoreFolder(settings.core);
+            var config = LoadBackendConfig();
+            var core = ResolveCoreFolder(config.Core);
             if (string.IsNullOrWhiteSpace(core))
             {
                 if (string.IsNullOrWhiteSpace(_backendError))
@@ -346,10 +401,20 @@ internal sealed class MainForm : Form
             var pythonData = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalWarCabinet");
             Directory.CreateDirectory(pythonData);
+            if (!await EnsureEnvironmentAsync(true))
+            {
+                _backendError = string.IsNullOrWhiteSpace(_environmentNote)
+                    ? "The Python backend dependencies are not ready." : _environmentNote;
+                return false;
+            }
             var candidates = new List<(string File, string Prefix)>();
-            if (!string.IsNullOrWhiteSpace(settings.python)) candidates.Add((settings.python!, ""));
-            candidates.Add(("python", ""));
-            candidates.Add(("py", "-3"));
+            if (!string.IsNullOrWhiteSpace(_pythonFile))
+                candidates.Add((_pythonFile, _pythonPrefix));
+            if (candidates.Count == 0)
+            {
+                candidates.Add(("python", ""));
+                candidates.Add(("py", "-3"));
+            }
             var lastError = "";
             foreach (var candidate in candidates)
             {
@@ -370,6 +435,8 @@ internal sealed class MainForm : Form
                     info.Environment["LWC_DATA_DIR"] = pythonData;
                     info.Environment["PYTHONUNBUFFERED"] = "1";
                     info.Environment["PYTHONIOENCODING"] = "utf-8";
+                    if (!string.IsNullOrWhiteSpace(_tesseractPath))
+                        info.Environment["LWC_TESSERACT_CMD"] = _tesseractPath;
                     var child = new Process { StartInfo = info };
                     process = child;
                     child.ErrorDataReceived += (_, args) =>
@@ -446,6 +513,7 @@ internal sealed class MainForm : Form
                     _backendToken = token;
                     _backendError = "";
                     UpdateBackendMenu("connected");
+                    await InvokePageAsync("backendReady");
                     return true;
                 }
                 catch (Exception error)
@@ -514,7 +582,13 @@ internal sealed class MainForm : Form
         void Apply()
         {
             if (_backendStatusItem is null || _connectBackendItem is null || _disconnectBackendItem is null) return;
-            if (state == "starting")
+            if (state == "preparing")
+            {
+                _backendStatusItem.Text = "Backend: preparing Python and OCR dependencies...";
+                _connectBackendItem.Enabled = false;
+                _disconnectBackendItem.Enabled = false;
+            }
+            else if (state == "starting")
             {
                 _backendStatusItem.Text = "Backend: starting the Python sidecar...";
                 _connectBackendItem.Enabled = false;
@@ -569,44 +643,631 @@ internal sealed class MainForm : Form
             _backendError = "That folder does not contain lwc\\api.py. Choose the local-war-cabinet-core repository folder.";
             return "";
         }
-        var current = LoadBackendSettings();
-        SaveBackendSettings(current.python, picked);
+        var current = LoadBackendConfig();
+        current.Core = picked;
+        SaveBackendConfig(current);
         return picked;
     }
 
-    private (string python, string core) LoadBackendSettings()
+    private BackendConfig LoadBackendConfig()
     {
         try
         {
             var path = Path.Combine(_dataFolder, "backend.json");
-            if (!File.Exists(path)) return ("", "");
+            if (!File.Exists(path)) return new BackendConfig();
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
-            var python = root.TryGetProperty("python", out var pythonElement)
-                ? pythonElement.GetString() ?? "" : "";
-            var core = root.TryGetProperty("core", out var coreElement)
-                ? coreElement.GetString() ?? "" : "";
-            return (python, core);
+            var config = new BackendConfig();
+            if (root.TryGetProperty("python", out var pythonElement))
+                config.Python = pythonElement.GetString() ?? "";
+            if (root.TryGetProperty("core", out var coreElement))
+                config.Core = coreElement.GetString() ?? "";
+            if (root.TryGetProperty("autoStart", out var autoElement))
+                config.AutoStart = autoElement.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("releasesRepo", out var repoElement))
+                config.ReleasesRepo = repoElement.GetString() ?? DefaultReleasesRepo;
+            if (root.TryGetProperty("updatesToken", out var tokenElement))
+                config.UpdatesToken = tokenElement.GetString() ?? "";
+            if (string.IsNullOrWhiteSpace(config.ReleasesRepo))
+                config.ReleasesRepo = DefaultReleasesRepo;
+            return config;
         }
         catch
         {
-            return ("", "");
+            return new BackendConfig();
         }
     }
 
-    private void SaveBackendSettings(string python, string core)
+    private void SaveBackendConfig(BackendConfig config)
     {
         try
         {
             Directory.CreateDirectory(_dataFolder);
             var path = Path.Combine(_dataFolder, "backend.json");
-            File.WriteAllText(path, JsonSerializer.Serialize(new { python, core },
-                new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(path, JsonSerializer.Serialize(config,
+                new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
         }
         catch
         {
-            // the folder choice still works for this session
+            // the settings still work for this session
         }
+    }
+
+    // MARK: Dependencies, environment and updates
+
+    private void ToggleAutoStart()
+    {
+        var config = LoadBackendConfig();
+        config.AutoStart = _autoStartBackendItem?.Checked ?? false;
+        SaveBackendConfig(config);
+        if (config.AutoStart && (_backendProcess is null || _backendProcess.HasExited))
+            _ = StartBackendAsync();
+    }
+
+    private async Task InstallDependenciesFromMenuAsync()
+    {
+        if (_backendStarting) return;
+        var ready = await EnsureEnvironmentAsync(true);
+        _ = await EnvironmentJsonAsync();
+        var message = ready
+            ? $"Backend dependencies are ready.\n\nPython: {_pythonVersion}\nTesseract OCR: {(_tesseractPath.Length > 0 ? _tesseractPath : "not found — install Tesseract-OCR for OCR")}"
+            : $"Backend dependencies are not ready.\n\n{_environmentNote}";
+        MessageBox.Show(this, message, "War Cabinet Desktop", MessageBoxButtons.OK,
+            ready ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        UpdateBackendMenu(_backendProcess is not null && !_backendProcess.HasExited
+            ? "connected" : "offline");
+    }
+
+    private static string FindWinget()
+    {
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidate = Path.Combine(local, "Microsoft", "WindowsApps", "winget.exe");
+        return File.Exists(candidate) ? candidate : "winget";
+    }
+
+    private static string FindTesseract()
+    {
+        var candidates = new List<string>();
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        candidates.Add(Path.Combine(local, "Programs", "Tesseract-OCR", "tesseract.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "Tesseract-OCR", "tesseract.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            "Tesseract-OCR", "tesseract.exe"));
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(candidate)) return candidate;
+        }
+        var pathVariable = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var folder in pathVariable.Split(Path.PathSeparator))
+        {
+            try
+            {
+                var trimmed = folder.Trim().Trim('"');
+                if (trimmed.Length == 0) continue;
+                var candidate = Path.Combine(trimmed, "tesseract.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch
+            {
+                // try the next PATH entry
+            }
+        }
+        return "";
+    }
+
+    private async Task<bool> ResolvePythonAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_pythonFile)) return true;
+        var config = LoadBackendConfig();
+        var candidates = new List<(string File, string Prefix)>();
+        if (!string.IsNullOrWhiteSpace(config.Python)) candidates.Add((config.Python!, ""));
+        candidates.Add(("python", ""));
+        candidates.Add(("py", "-3"));
+        foreach (var candidate in candidates)
+        {
+            var prefix = candidate.Prefix.Length > 0 ? candidate.Prefix + " " : "";
+            var (code, stdout, _stderr) = await RunToolAsync(candidate.File,
+                $"{prefix}-c \"import sys; print(sys.version.split()[0])\"", 15000);
+            if (code == 0 && !string.IsNullOrWhiteSpace(stdout))
+            {
+                _pythonFile = candidate.File;
+                _pythonPrefix = candidate.Prefix;
+                _pythonVersion = stdout.Trim().Split('\n')[0].Trim();
+                return true;
+            }
+        }
+        _pythonFile = "";
+        _pythonPrefix = "";
+        _pythonVersion = "";
+        return false;
+    }
+
+    private async Task<bool> CheckModuleAsync(string module)
+    {
+        if (string.IsNullOrWhiteSpace(_pythonFile)) return false;
+        var prefix = _pythonPrefix.Length > 0 ? _pythonPrefix + " " : "";
+        var (code, _stdout, _stderr) = await RunToolAsync(_pythonFile,
+            $"{prefix}-c \"import {module}\"", 20000);
+        return code == 0;
+    }
+
+    /// <summary>
+    /// Makes sure Python, pillow/pytesseract and (when possible) Tesseract OCR exist.
+    /// Installs only what is missing, through pip and winget, when allowInstall is true.
+    /// </summary>
+    private async Task<bool> EnsureEnvironmentAsync(bool allowInstall)
+    {
+        _environmentNote = "";
+        if (!await ResolvePythonAsync())
+        {
+            if (allowInstall)
+            {
+                UpdateBackendMenu("preparing");
+                var winget = FindWinget();
+                var (code, stdout, stderr) = await RunToolAsync(winget,
+                    "install -e --id Python.Python.3.12 --scope user --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
+                    900000);
+                await ResolvePythonAsync();
+                if (string.IsNullOrWhiteSpace(_pythonFile))
+                    _environmentNote = "Python 3 could not be installed automatically. "
+                        + TrimDetail(stderr, stdout);
+            }
+            if (string.IsNullOrWhiteSpace(_pythonFile))
+            {
+                if (string.IsNullOrWhiteSpace(_environmentNote))
+                    _environmentNote = "Python 3 was not found (python or py -3).";
+                _environmentReady = false;
+                return false;
+            }
+        }
+        var pillow = await CheckModuleAsync("PIL");
+        var pytesseract = await CheckModuleAsync("pytesseract");
+        if (!(pillow && pytesseract))
+        {
+            if (allowInstall)
+            {
+                UpdateBackendMenu("preparing");
+                var prefix = _pythonPrefix.Length > 0 ? _pythonPrefix + " " : "";
+                var (code, stdout, stderr) = await RunToolAsync(_pythonFile,
+                    $"{prefix}-m pip install --user --disable-pip-version-check --quiet pillow pytesseract",
+                    600000);
+                pillow = await CheckModuleAsync("PIL");
+                pytesseract = await CheckModuleAsync("pytesseract");
+                if (!(pillow && pytesseract))
+                    _environmentNote = "pillow and pytesseract could not be installed. "
+                        + TrimDetail(stderr, stdout);
+            }
+            else if (string.IsNullOrWhiteSpace(_environmentNote))
+            {
+                _environmentNote = "The Python packages pillow and pytesseract are not installed.";
+            }
+        }
+        _packagesReady = pillow && pytesseract;
+        if (!_packagesReady)
+        {
+            _environmentReady = false;
+            return false;
+        }
+        var tesseract = FindTesseract();
+        if (string.IsNullOrWhiteSpace(tesseract) && allowInstall && !_tesseractInstallTried)
+        {
+            _tesseractInstallTried = true;
+            UpdateBackendMenu("preparing");
+            var winget = FindWinget();
+            await RunToolAsync(winget,
+                "install -e --id UB-Mannheim.TesseractOCR --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
+                900000);
+            tesseract = FindTesseract();
+        }
+        _tesseractPath = tesseract;
+        if (string.IsNullOrWhiteSpace(_tesseractPath))
+            _environmentNote = "Tesseract OCR was not found; LiveRecon OCR needs it. "
+                + "Install Tesseract-OCR (UB-Mannheim.TesseractOCR) and reconnect.";
+        _environmentReady = true;
+        return true;
+    }
+
+    private async Task<string> EnvironmentJsonAsync()
+    {
+        var pythonFound = await ResolvePythonAsync();
+        var pillow = pythonFound && await CheckModuleAsync("PIL");
+        var pytesseract = pythonFound && await CheckModuleAsync("pytesseract");
+        _packagesReady = pillow && pytesseract;
+        var tesseract = FindTesseract();
+        _tesseractPath = tesseract;
+        _environmentReady = pythonFound && _packagesReady;
+        if (!pythonFound)
+            _environmentNote = "Python 3 was not found (python or py -3).";
+        else if (!_packagesReady)
+            _environmentNote = "The Python packages pillow and pytesseract are not installed.";
+        else if (string.IsNullOrWhiteSpace(tesseract))
+            _environmentNote = "Tesseract OCR was not found; LiveRecon OCR needs it. "
+                + "Install Tesseract-OCR (UB-Mannheim.TesseractOCR) and reconnect.";
+        else
+            _environmentNote = "";
+        return JsonSerializer.Serialize(new
+        {
+            python = new
+            {
+                found = pythonFound, file = _pythonFile, prefix = _pythonPrefix,
+                version = _pythonVersion,
+            },
+            packages = new { pillow, pytesseract, ready = _packagesReady },
+            tesseract = new { found = !string.IsNullOrWhiteSpace(tesseract), path = tesseract },
+            note = _environmentNote,
+            autoStart = LoadBackendConfig().AutoStart,
+            backend = new
+            {
+                connected = _backendProcess is not null && !_backendProcess.HasExited,
+                version = _backendVersion, ruleset = _backendRuleset,
+                lastError = _backendError,
+            },
+        });
+    }
+
+    private static async Task<(int code, string stdout, string stderr)> RunToolAsync(
+        string file, string arguments, int timeoutMs, string? cwd = null)
+    {
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = file,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            if (!string.IsNullOrWhiteSpace(cwd)) info.WorkingDirectory = cwd!;
+            using var process = new Process { StartInfo = info };
+            if (!process.Start()) return (-1, "", $"{file} did not start.");
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            using var cancellation = new CancellationTokenSource(timeoutMs);
+            try
+            {
+                await process.WaitForExitAsync(cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                TryKill(process);
+                return (-2, await stdoutTask, "Timed out.");
+            }
+            return (process.ExitCode, await stdoutTask, await stderrTask);
+        }
+        catch (Exception error)
+        {
+            return (-1, "", error.Message);
+        }
+    }
+
+    private static string TrimDetail(string stderr, string stdout)
+    {
+        var text = string.Join(" ", new[] { stderr, stdout }
+            .Where(part => !string.IsNullOrWhiteSpace(part))
+            .Select(part => part.Trim()));
+        if (text.Length == 0) return "";
+        return text.Length <= 500 ? text : text.Substring(text.Length - 500);
+    }
+
+    // MARK: Update Center
+
+    private static string UpdateError(string error, string current, string repo) =>
+        JsonSerializer.Serialize(new
+        {
+            ok = false, current, repo, error, latest = "", latestTag = "", name = "",
+            notes = "", releaseUrl = "", prerelease = false, available = false,
+            installer = "", checksum = false, assets = Array.Empty<object>(),
+        });
+
+    private static string InstallError(string error) =>
+        JsonSerializer.Serialize(new
+        {
+            ok = false, error, installed = false, launched = false, version = "",
+            path = "", sha256 = "", message = "",
+        });
+
+    private static string? VersionFromText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var match = Regex.Match(text, @"(\d+)\.(\d+)\.(\d+)");
+        return match.Success ? match.Value : null;
+    }
+
+    private static int CompareVersions(string left, string right)
+    {
+        static Version Parse(string text)
+        {
+            var value = VersionFromText(text);
+            if (value is null) return new Version(0, 0, 0);
+            return Version.TryParse(value, out var parsed)
+                ? new Version(parsed.Major, parsed.Minor, Math.Max(0, parsed.Build))
+                : new Version(0, 0, 0);
+        }
+        return Parse(left).CompareTo(Parse(right));
+    }
+
+    private static string SafeFileName(string text)
+    {
+        var chars = text.Select(ch => char.IsLetterOrDigit(ch) || ch == '.' || ch == '-'
+            || ch == '_' ? ch : '_').ToArray();
+        return new string(chars);
+    }
+
+    private async Task<(bool ok, string body, string error)> GithubGetAsync(
+        string url, string token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.UserAgent.ParseAdd($"WarCabinetDesktop/{_version}");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            if (!string.IsNullOrWhiteSpace(token))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await NetClient.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                var hint = response.StatusCode == System.Net.HttpStatusCode.NotFound
+                    ? " The repository is private, has no release, or the token has no access."
+                    : "";
+                return (false, body, $"GitHub answered {(int)response.StatusCode}.{hint}");
+            }
+            return (true, body, "");
+        }
+        catch (Exception error)
+        {
+            return (false, "", "GitHub could not be reached: " + error.Message);
+        }
+    }
+
+    private async Task<string?> FetchTextAsync(string url, string token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.UserAgent.ParseAdd($"WarCabinetDesktop/{_version}");
+            if (!string.IsNullOrWhiteSpace(token))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await NetClient.SendAsync(request);
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadAsStringAsync();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> DownloadBytesAsync(string url, string token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.UserAgent.ParseAdd($"WarCabinetDesktop/{_version}");
+            if (!string.IsNullOrWhiteSpace(token))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await DownloadClient.SendAsync(request,
+                HttpCompletionOption.ResponseHeadersRead);
+            if (!response.IsSuccessStatusCode) return null;
+            return await response.Content.ReadAsByteArrayAsync();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<string> CheckUpdatesJsonAsync()
+    {
+        var config = LoadBackendConfig();
+        var repo = string.IsNullOrWhiteSpace(config.ReleasesRepo)
+            ? DefaultReleasesRepo : config.ReleasesRepo.Trim();
+        var (ok, body, error) = await GithubGetAsync(
+            $"https://api.github.com/repos/{repo}/releases?per_page=10", config.UpdatesToken);
+        if (!ok) return UpdateError(error, _version, repo);
+        var latestTag = "";
+        var latestVersion = "";
+        var releaseName = "";
+        var notes = "";
+        var releaseUrl = "";
+        var installerName = "";
+        var prerelease = false;
+        var checksum = false;
+        var assets = new List<object>();
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+                return UpdateError("GitHub returned an unexpected answer.", _version, repo);
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                if (release.TryGetProperty("draft", out var draft) && draft.GetBoolean()) continue;
+                var tag = release.TryGetProperty("tag_name", out var tagElement)
+                    ? tagElement.GetString() ?? "" : "";
+                var assetList = new List<(string Name, string Url, string Digest, long Size)>();
+                if (release.TryGetProperty("assets", out var assetsElement)
+                    && assetsElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assetsElement.EnumerateArray())
+                    {
+                        var name = asset.TryGetProperty("name", out var nameProperty)
+                            ? nameProperty.GetString() ?? "" : "";
+                        var url = asset.TryGetProperty("browser_download_url", out var urlProperty)
+                            ? urlProperty.GetString() ?? "" : "";
+                        var digest = asset.TryGetProperty("digest", out var digestProperty)
+                            ? digestProperty.GetString() ?? "" : "";
+                        long size = 0;
+                        if (asset.TryGetProperty("size", out var sizeProperty))
+                            sizeProperty.TryGetInt64(out size);
+                        assetList.Add((name, url, digest, size));
+                    }
+                }
+                var installer = assetList.FirstOrDefault(asset =>
+                    asset.Name.StartsWith("WarCabinetDesktopSetup-", StringComparison.OrdinalIgnoreCase)
+                    && asset.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(installer.Name)) continue;
+                latestTag = tag;
+                installerName = installer.Name;
+                latestVersion = VersionFromText(tag) ?? VersionFromText(installer.Name) ?? "";
+                releaseName = release.TryGetProperty("name", out var nameElement)
+                    ? nameElement.GetString() ?? tag : tag;
+                notes = release.TryGetProperty("body", out var bodyElement)
+                    ? bodyElement.GetString() ?? "" : "";
+                releaseUrl = release.TryGetProperty("html_url", out var htmlElement)
+                    ? htmlElement.GetString() ?? "" : "";
+                prerelease = release.TryGetProperty("prerelease", out var preElement)
+                    && preElement.GetBoolean();
+                checksum = !string.IsNullOrEmpty(installer.Digest)
+                    || assetList.Any(asset => asset.Name.Equals("SHA256SUMS.txt",
+                        StringComparison.OrdinalIgnoreCase));
+                foreach (var asset in assetList)
+                {
+                    assets.Add(new
+                    {
+                        name = asset.Name, url = asset.Url, digest = asset.Digest,
+                        size = asset.Size,
+                    });
+                }
+                break;
+            }
+        }
+        catch (Exception parseError)
+        {
+            return UpdateError("GitHub's answer could not be read: " + parseError.Message,
+                _version, repo);
+        }
+        if (string.IsNullOrEmpty(latestTag))
+            return UpdateError("No release with a desktop installer was found.", _version, repo);
+        var available = CompareVersions(latestVersion, _version) > 0;
+        return JsonSerializer.Serialize(new
+        {
+            ok = true, current = _version, repo, error = "", latest = latestVersion,
+            latestTag, name = releaseName, notes, releaseUrl, prerelease, available,
+            installer = installerName, checksum, assets,
+        });
+    }
+
+    private async Task<string> InstallUpdateJsonAsync(string tag)
+    {
+        if (string.IsNullOrWhiteSpace(tag))
+            return InstallError("No release tag was given.");
+        var config = LoadBackendConfig();
+        var repo = string.IsNullOrWhiteSpace(config.ReleasesRepo)
+            ? DefaultReleasesRepo : config.ReleasesRepo.Trim();
+        var (ok, body, error) = await GithubGetAsync(
+            $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}",
+            config.UpdatesToken);
+        if (!ok) return InstallError(error);
+        var installerName = "";
+        var installerUrl = "";
+        var installerDigest = "";
+        var sumsUrl = "";
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.TryGetProperty("assets", out var assetsElement)
+                && assetsElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var asset in assetsElement.EnumerateArray())
+                {
+                    var name = asset.TryGetProperty("name", out var nameProperty)
+                        ? nameProperty.GetString() ?? "" : "";
+                    var url = asset.TryGetProperty("browser_download_url", out var urlProperty)
+                        ? urlProperty.GetString() ?? "" : "";
+                    var digest = asset.TryGetProperty("digest", out var digestProperty)
+                        ? digestProperty.GetString() ?? "" : "";
+                    if (name.StartsWith("WarCabinetDesktopSetup-", StringComparison.OrdinalIgnoreCase)
+                        && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        installerName = name;
+                        installerUrl = url;
+                        installerDigest = digest;
+                    }
+                    if (name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase))
+                        sumsUrl = url;
+                }
+            }
+        }
+        catch (Exception parseError)
+        {
+            return InstallError("The release could not be read: " + parseError.Message);
+        }
+        if (string.IsNullOrEmpty(installerName) || string.IsNullOrEmpty(installerUrl))
+            return InstallError("This release has no desktop installer asset.");
+        if (!installerUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
+            return InstallError("The installer is not hosted on GitHub.");
+        string? expected = null;
+        if (!string.IsNullOrEmpty(installerDigest)
+            && installerDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            expected = installerDigest.Substring(7).Trim().ToLowerInvariant();
+        if (expected is null && !string.IsNullOrEmpty(sumsUrl)
+            && sumsUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
+        {
+            var sums = await FetchTextAsync(sumsUrl, config.UpdatesToken);
+            if (sums is not null)
+            {
+                foreach (var line in sums.Split('\n'))
+                {
+                    var parts = line.Trim().Split(new[] { ' ', '\t' },
+                        StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 2
+                        && parts[1].TrimStart('*').Equals(installerName,
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        expected = parts[0].ToLowerInvariant();
+                        break;
+                    }
+                }
+            }
+        }
+        if (expected is null || expected.Length != 64)
+            return InstallError("No SHA-256 checksum is published for the installer, so it was not installed automatically.");
+        var bytes = await DownloadBytesAsync(installerUrl, config.UpdatesToken);
+        if (bytes is null) return InstallError("The installer could not be downloaded from GitHub.");
+        var actual = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            return InstallError("The installer checksum did not match; nothing was installed.");
+        var folder = Path.Combine(_dataFolder, "updates", SafeFileName(tag));
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, installerName);
+        try
+        {
+            await File.WriteAllBytesAsync(path, bytes);
+        }
+        catch (Exception writeError)
+        {
+            return InstallError("The verified installer could not be saved: " + writeError.Message);
+        }
+        StopBackend();
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path,
+                Arguments = "/SILENT /SP- /NORESTART",
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception startError)
+        {
+            return InstallError("The installer was verified but could not be started: "
+                + startError.Message);
+        }
+        var version = VersionFromText(tag) ?? VersionFromText(installerName) ?? tag;
+        BeginInvoke(new Action(async () =>
+        {
+            await Task.Delay(1500);
+            Close();
+        }));
+        return JsonSerializer.Serialize(new
+        {
+            ok = true, error = "", installed = true, launched = true, version,
+            path, sha256 = actual,
+            message = "Update verified and the installer is running. War Cabinet Desktop will close; your campaign data is kept.",
+        });
     }
 
     // MARK: Files and backups
