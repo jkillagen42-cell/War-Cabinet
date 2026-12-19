@@ -504,14 +504,34 @@ section("Backend client");
   const backendSource = fs.readFileSync(path.join(root, "backend.js"), "utf8");
   const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
   const nativeSource = fs.readFileSync(path.join(root, "native.js"), "utf8");
+  const appCss = fs.readFileSync(path.join(root, "app.css"), "utf8");
+  const desktopSource = fs.readFileSync(path.join(root, "../windows/WarCabinet.Desktop/Program.cs"), "utf8");
   check(appSource.includes('from "./backend.js"'), "the app imports the backend client");
   check(sw.includes("./backend.js"), "the service worker caches the backend client");
   check(nativeSource.includes("backendInfo") && nativeSource.includes("backendStart"), "the native bridge exposes the backend");
   check(!/localStorage|sessionStorage/.test(backendSource), "the backend client keeps the token out of storage");
-  const { BackendClient, BackendError, DEFAULT_TIMEOUT_MS, connectFromHost } = await import("../backend.js");
+  const {
+    BackendClient, BackendError, DEFAULT_TIMEOUT_MS, REQUIRED_BACKEND_VERSION,
+    REQUIRED_BACKEND_API_VERSION, connectFromHost,
+  } = await import("../backend.js");
   check(DEFAULT_TIMEOUT_MS >= 20000, "the backend client allows for slower local OCR and ministry passes");
+  check(REQUIRED_BACKEND_VERSION === "0.2.1" && REQUIRED_BACKEND_API_VERSION === "0.1.0",
+    "the shared client pins the minimum backend package and exact API versions");
+  check(desktopSource.includes('MinimumBackendVersion = "0.2.1"')
+    && desktopSource.includes('BackendApiVersion = "0.1.0"')
+    && desktopSource.includes("backendVersionCompatible")
+    && desktopSource.includes("apiVersionCompatible"),
+    "the Windows host enforces both the backend package minimum and exact API version");
+  check(!desktopSource.includes("config.UpdatesToken") && desktopSource.includes("await GithubTokenAsync()"),
+    "Update Center reuses GitHub authentication without reading plaintext tokens from config");
+  check(appCss.includes(".intel-review-actions > button") && appCss.includes(".intel-value"),
+    "intelligence review uses readable values and contained action buttons");
+  check(appSource.includes('class: "intel-review-actions"')
+    && appSource.includes('kind.startsWith("liverecon")')
+    && appSource.includes("refreshCollection(false)"),
+    "LiveRecon events sync campaign memory and collection progress");
   const calls = [];
-  let reply = { ok: true, status: 200, body: { ok: true } };
+  let reply = { ok: true, status: 200, body: { ok: true, version: "0.2.1", apiVersion: "0.1.0" } };
   const fakeFetch = async (url, init) => {
     calls.push({ url, init });
     return { ok: reply.ok, status: reply.status, text: async () => JSON.stringify(reply.body ?? {}) };
@@ -598,10 +618,34 @@ section("Backend client");
   check(nativeSource.includes("notify"), "the native bridge can show a completion notification");
   check(appSource.includes("Update Center") && appSource.includes("Diagnostics"), "the app has diagnostics and update center panels");
   check(nativeSource.includes("checkUpdates") && nativeSource.includes("environment"), "the native bridge exposes environment and updates");
+  reply = { ok: false, status: 404, body: { error: "Not found." } };
+  let routeFailure = null;
+  try { await client.startCollection("u", { mode: "full" }); } catch (error) { routeFailure = error; }
+  check(routeFailure instanceof BackendError && routeFailure.status === 404
+    && routeFailure.method === "POST"
+    && routeFailure.endpoint === "/v1/campaigns/u/collection/start"
+    && routeFailure.message.includes("HTTP 404")
+    && routeFailure.message.includes("backend 0.2.1, API 0.1.0")
+    && routeFailure.message.includes("requires backend >=0.2.1 and API 0.1.0"),
+    "a missing collection route reports method, endpoint, status, running version and compatibility requirement");
   reply = { ok: false, status: 400, body: { error: "A campaign name is required." } };
   let failed = null;
   try { await client.createCampaign({}); } catch (error) { failed = error; }
-  check(failed instanceof BackendError && failed.message === "A campaign name is required." && failed.status === 400, "backend errors keep their message and status");
+  check(failed instanceof BackendError && failed.message.includes("A campaign name is required.")
+    && failed.message.includes("POST /v1/campaigns returned HTTP 400") && failed.status === 400,
+    "backend errors keep their cause and add endpoint, status and version context");
+  reply = { ok: true, status: 200, body: { ok: true, version: "0.2.0", apiVersion: "0.1.0" } };
+  let mismatch = null;
+  try {
+    await connectFromHost({
+      hasNativeHost: true,
+      backendInfo: async () => ({ baseUrl: "http://127.0.0.1:9998", token: "old-token" }),
+    }, { fetchImpl: fakeFetch });
+  } catch (error) { mismatch = error; }
+  check(mismatch instanceof BackendError && mismatch.status === 200
+    && mismatch.message.includes("backend 0.2.0 / API 0.1.0 is incompatible")
+    && mismatch.message.includes("Required: backend >=0.2.1, API 0.1.0"),
+    "an out-of-range backend version is rejected with actionable compatibility details");
   const broken = new BackendClient({ baseUrl: "http://127.0.0.1:1", token: "t", fetchImpl: async () => { throw new Error("connect ECONNREFUSED"); } });
   let network = null;
   try { await broken.health(); } catch (error) { network = error; }
@@ -611,11 +655,11 @@ section("Backend client");
   try { await offline.health(); } catch (error) { missing = error; }
   check(missing instanceof BackendError && missing.message.includes("not connected"), "an unconfigured client reports not connected");
   check((await connectFromHost({ hasNativeHost: false })) === null, "no connection without the desktop shell");
-  reply = { ok: true, status: 200, body: { ok: true, version: "0.1.0" } };
+  reply = { ok: true, status: 200, body: { ok: true, version: "0.2.1", apiVersion: "0.1.0" } };
   let starts = 0;
   const starter = { hasNativeHost: true, backendInfo: async () => null, backendStart: async () => { starts += 1; return { baseUrl: "http://127.0.0.1:9999", token: "tok-999" }; } };
   const started = await connectFromHost(starter, { start: true, fetchImpl: fakeFetch });
-  check(started && started.client instanceof BackendClient && started.client.token === "tok-999" && started.health.version === "0.1.0" && starts === 1, "connectFromHost starts the sidecar when asked");
+  check(started && started.client instanceof BackendClient && started.client.token === "tok-999" && started.health.version === "0.2.1" && starts === 1, "connectFromHost starts the sidecar when asked");
   const running = { hasNativeHost: true, backendInfo: async () => ({ baseUrl: "http://127.0.0.1:9999", token: "tok-999" }), backendStart: async () => { starts += 1; return null; } };
   const attached = await connectFromHost(running, { start: true, fetchImpl: fakeFetch });
   check(attached && attached.client.token === "tok-999" && starts === 1, "connectFromHost uses the running backend without restarting it");

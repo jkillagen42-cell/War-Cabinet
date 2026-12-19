@@ -5,14 +5,32 @@
 // this client never writes them to browser storage. No dependencies.
 
 export class BackendError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, details = {}) {
     super(message);
     this.name = "BackendError";
     this.status = status;
+    this.method = details.method || "";
+    this.endpoint = details.endpoint || "";
+    this.backendVersion = details.backendVersion || "";
+    this.apiVersion = details.apiVersion || "";
   }
 }
 
 export const DEFAULT_TIMEOUT_MS = 20000;
+export const REQUIRED_BACKEND_VERSION = "0.2.1";
+export const REQUIRED_BACKEND_API_VERSION = "0.1.0";
+
+function versionAtLeast(actual, required) {
+  const parts = (value) => String(value || "").match(/\d+/g)?.map(Number) || [];
+  const left = parts(actual);
+  const right = parts(required);
+  if (!left.length) return false;
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const difference = (left[index] || 0) - (right[index] || 0);
+    if (difference !== 0) return difference > 0;
+  }
+  return true;
+}
 
 export class BackendClient {
   constructor({ baseUrl, token, fetchImpl, timeoutMs } = {}) {
@@ -20,6 +38,8 @@ export class BackendClient {
     this.token = String(token || "");
     this.fetchImpl = fetchImpl || (typeof fetch === "function" ? fetch.bind(globalThis) : null);
     this.timeoutMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_TIMEOUT_MS;
+    this.backendVersion = "";
+    this.apiVersion = "";
   }
 
   get connected() {
@@ -32,6 +52,12 @@ export class BackendClient {
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.timeoutMs;
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
     const headers = { "X-LWC-Token": this.token };
+    const details = {
+      method, endpoint: path, backendVersion: this.backendVersion, apiVersion: this.apiVersion,
+    };
+    const versionSummary = this.backendVersion
+      ? `backend ${this.backendVersion}${this.apiVersion ? `, API ${this.apiVersion}` : ""}`
+      : "backend version unknown";
     if (body !== undefined) headers["Content-Type"] = "application/json";
     try {
       const response = await this.fetchImpl(this.baseUrl + path, {
@@ -46,17 +72,32 @@ export class BackendClient {
       if (text) {
         try { payload = JSON.parse(text); } catch { payload = null; }
       }
+      if (response.ok && method === "GET" && path === "/health" && payload
+          && typeof payload === "object") {
+        this.backendVersion = String(payload.version || "");
+        this.apiVersion = String(payload.apiVersion || "");
+        details.backendVersion = this.backendVersion;
+        details.apiVersion = this.apiVersion;
+      }
       if (!response.ok) {
         const message = payload && payload.error ? String(payload.error) : `The Python backend answered ${response.status}.`;
-        throw new BackendError(message, response.status);
+        const compatibilityHint = message.trim().toLowerCase() === "not found."
+          ? ` Check compatibility: this desktop requires backend >=${REQUIRED_BACKEND_VERSION} and API ${REQUIRED_BACKEND_API_VERSION}.`
+          : "";
+        throw new BackendError(
+          `${method} ${path} returned HTTP ${response.status} (${versionSummary}): ${message}${compatibilityHint}`,
+          response.status, details);
       }
       return payload;
     } catch (error) {
       if (error instanceof BackendError) throw error;
       if (error && (error.name === "AbortError" || error.code === 20)) {
-        throw new BackendError("The Python backend did not answer in time.");
+        throw new BackendError(
+          `${method} ${path} timed out after ${timeoutMs} ms (${versionSummary}).`, 0, details);
       }
-      throw new BackendError(`Cannot reach the Python backend: ${error && error.message ? error.message : error}`);
+      throw new BackendError(
+        `Cannot reach the Python backend at ${method} ${path} (${versionSummary}): ${error && error.message ? error.message : error}`,
+        0, details);
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -197,5 +238,15 @@ export async function connectFromHost(nativeHost, options = {}) {
     timeoutMs: options.timeoutMs,
   });
   const health = await client.health();
+  const backendVersion = String(health?.version || "unknown");
+  const apiVersion = String(health?.apiVersion || "missing");
+  if (!versionAtLeast(backendVersion, REQUIRED_BACKEND_VERSION)
+      || apiVersion !== REQUIRED_BACKEND_API_VERSION) {
+    throw new BackendError(
+      `GET /health returned HTTP 200 but backend ${backendVersion} / API ${apiVersion} is incompatible. `
+        + `Required: backend >=${REQUIRED_BACKEND_VERSION}, API ${REQUIRED_BACKEND_API_VERSION}. `
+        + "Use Backend → Install / update backend automatically.",
+      200, { method: "GET", endpoint: "/health", backendVersion, apiVersion });
+  }
   return { client, health };
 }

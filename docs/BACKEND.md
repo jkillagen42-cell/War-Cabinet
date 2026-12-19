@@ -19,14 +19,15 @@ off), and the guided **Collect All Intelligence** workflow.
    pytesseract for LiveRecon OCR).
 2. In War Cabinet Desktop choose **Backend → Connect backend**, or use
    **Backend → Install / update backend automatically**. When no local backend
-   folder is configured, the shell reads the newest compatible release from the
-   private `jkillagen42-cell/local-war-cabinet-core` repository, verifies its
-   SHA-256 checksum, installs it under
+   folder is configured, the shell reads the newest release with backend >=0.2.1
+   and API 0.1.0 from the private
+   `jkillagen42-cell/local-war-cabinet-core` repository, verifies its SHA-256
+   checksum, installs it under
    `%LOCALAPPDATA%\LocalWarCabinet\backend\<version>` and keeps earlier
-   versions for recovery. GitHub credentials are found from `updatesToken` in
-   `backend.json`, `GITHUB_TOKEN`/`GH_TOKEN`, `gh auth token`, or the stored
-   Git credential; the private source is never downloaded anonymously or
-   published.
+   versions for recovery. GitHub credentials are reused from `GITHUB_TOKEN` or
+   `GH_TOKEN`, `gh auth token`, or Git Credential Manager. Credentials are never
+   persisted in `backend.json`; the private source is never downloaded anonymously
+   or published.
 3. A local `local-war-cabinet-core` folder can still be set in `backend.json`
    (`core`), through `LWC_CORE`, or with the manual folder picker as a recovery
    option. An optional `python` path can be set in the same file if `python`
@@ -35,7 +36,7 @@ off), and the guided **Collect All Intelligence** workflow.
    app and the web app then show the Python rounds; opening the Call of War
    window is detected automatically and LiveRecon starts for the open round
    (the window is read through its client area only). If a newly downloaded
-   backend fails `/health` or has an incompatible API version, the shell stops it
+   backend is below 0.2.1 or reports an API other than 0.1.0, the shell stops it
    and falls back to the previous installed version.
 
 **Backend → Disconnect backend** stops the sidecar; the app returns to Offline
@@ -91,13 +92,15 @@ Settings → Backend Dependencies shows the same state from the app.
   saved under `%LOCALAPPDATA%\WarCabinet\Desktop\updates`, the sidecar is
   stopped, the per-user installer runs silently, the app closes, and the
   installer reopens the app; campaign data in both data folders is kept. By
-  default it checks `jkillagen42-cell/war-cabinet-app`; set `releasesRepo` (and
-  optionally `updatesToken`) in `backend.json` to check a private development
-  repository.
+  Desktop 1.2.1 defaults to the private `jkillagen42-cell/War-Cabinet`
+  repository; `releasesRepo` may override it. Update Center reuses secure GitHub
+  credentials and does not keep plaintext tokens in `backend.json`. Desktop 1.2.0
+  users must install 1.2.1 once from the private release page because the old
+  updater only knows the public mirror.
 - **Private development builds:** the desktop workflow on the private
   `War-Cabinet` repository publishes its release as a pre-release
   (`v<version>-desktop-win11`) with the installer, portable zip and
-  `SHA256SUMS.txt`. The 1.2.0 development build can be installed through the
+  `SHA256SUMS.txt`. The 1.2.1 private development build can be installed through the
   same verified Update Center; the public `war-cabinet-app` 1.0.1 release and
   earlier private builds remain available for rollback.
 

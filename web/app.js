@@ -12,7 +12,7 @@ const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
 const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
 
-let APP_VERSION = "1.2.0";
+let APP_VERSION = "1.2.1";
 let catalogue = new engine.UnitCatalogue();
 
 const TABS = [
@@ -2882,7 +2882,7 @@ function backendPanel() {
     const health = ui.backend.health || {};
     const workspace = ui.backend.workspace || {};
     const live = ui.backend.live || {};
-    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} over loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. One authoritative campaign memory; all advice is advisory.` }));
+    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} · API ${health.apiVersion || "?"} over loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. One authoritative campaign memory; all advice is advisory.` }));
     if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
 
     const gameWindow = workspace.window || null;
@@ -2929,24 +2929,24 @@ function backendPanel() {
     if (conflicts.length) {
       children.push(h("div", { class: "small", text: `${conflicts.length} open conflict(s): a later reading disagrees with a confirmed record.` }));
       for (const conflict of conflicts.slice(0, 6)) {
-        children.push(h("div", { class: "row" },
-          h("div", { class: "grow" },
-            h("div", { class: "title", text: `${conflict.subject} · ${conflict.attribute || conflict.kind}` }),
-            h("div", { class: "tiny", text: `Confirmed ${conflict.confirmed_value ?? "—"} vs new ${conflict.new_value ?? "—"}` })),
-          h("button", { class: "quiet", onclick: () => backendResolveConflict(conflict, false) }, "Keep confirmed"),
-          h("button", { class: "brass", onclick: () => backendResolveConflict(conflict, true) }, "Use new")));
+        children.push(h("div", { class: "intel-review-row" },
+          h("div", { class: "title", text: `${conflict.subject} · ${conflict.attribute || conflict.kind}` }),
+          h("div", { class: "intel-value", text: `Confirmed ${conflict.confirmed_value ?? "—"} vs new ${conflict.new_value ?? "—"}` }),
+          h("div", { class: "intel-review-actions" },
+            h("button", { class: "quiet", onclick: () => backendResolveConflict(conflict, false) }, "Keep confirmed"),
+            h("button", { class: "brass", onclick: () => backendResolveConflict(conflict, true) }, "Use new"))));
       }
     }
     const pending = (review.records || []).filter((record) => !record.confirmed && !record.stale && record.status === "provisional").slice(0, 6);
     if (pending.length) {
       children.push(h("div", { class: "small", text: `${pending.length} provisional reading(s) to review` }));
       for (const record of pending) {
-        children.push(h("div", { class: "row" },
-          h("div", { class: "grow" },
-            h("div", { class: "title", text: `${record.subject} · ${record.attribute || record.kind}` }),
-            h("div", { class: "tiny", text: `${record.value ?? "—"} · ${Math.round(Number(record.confidence || 0) * 100)}% confidence` })),
-          h("button", { class: "green", onclick: () => backendReviewRecord(record.id, { confirmed: true }, "Reading confirmed in Python.") }, "Confirm"),
-          h("button", { class: "quiet", onclick: () => backendReviewRecord(record.id, { action: "retire", reason: "Retired in the app" }, "Reading retired in Python.") }, "Retire")));
+        children.push(h("div", { class: "intel-review-row" },
+          h("div", { class: "title", text: `${record.subject} · ${record.attribute || record.kind}` }),
+          h("div", { class: "intel-value", text: `${record.value ?? "—"} · ${Math.round(Number(record.confidence || 0) * 100)}% confidence` }),
+          h("div", { class: "intel-review-actions" },
+            h("button", { class: "green", onclick: () => backendReviewRecord(record.id, { confirmed: true }, "Reading confirmed in Python.") }, "Confirm"),
+            h("button", { class: "quiet", onclick: () => backendReviewRecord(record.id, { action: "retire", reason: "Retired in the app" }, "Reading retired in Python.") }, "Retire"))));
       }
     }
     if (!conflicts.length && !pending.length) children.push(h("div", { class: "small muted", text: "No provisional reading or conflict is waiting for review." }));
@@ -2983,7 +2983,7 @@ function backendSettingsPanel() {
   const health = ui.backend.health || {};
   const children = [];
   if (connected) {
-    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} on loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. Data folder: ${health.dataFolder || "unknown"}.` }));
+    children.push(h("div", { class: "small secondary", text: `Connected to Python ${health.version || "?"} · API ${health.apiVersion || "?"} on loopback. Ruleset ${health.ruleset?.id || "?"} · schema ${health.schema ?? "?"}. Data folder: ${health.dataFolder || "unknown"}.` }));
     if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
     children.push(h("div", { class: "row-buttons" },
       h("button", { class: "brass", onclick: () => backendSendRound() }, "Send Current Round to Python"),

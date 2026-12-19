@@ -198,6 +198,14 @@ button.tab { border: 0; background: var(--surface-raised); color: var(--ink-seco
 button.tab.active { background: var(--brass); color: var(--background); }
 .row-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-buttons > button { flex: 1 1 42%; }
+.intel-review-row {
+  display: flex; flex-direction: column; gap: 7px; padding: 10px;
+  background: var(--surface-sunken); border: 1px solid var(--hairline); border-radius: 9px;
+}
+.intel-review-row .title { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.intel-value { color: var(--ink-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.intel-review-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.intel-review-actions > button { width: 100%; min-width: 0; padding: 8px 9px; font-size: 12px; }
 
 /* Forms */
 label.field { display: flex; flex-direction: column; gap: 4px; font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.6px; color: var(--ink-tertiary); text-transform: uppercase; }

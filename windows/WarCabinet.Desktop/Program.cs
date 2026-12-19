@@ -74,12 +74,13 @@ internal sealed class MainForm : Form
     private string _backendSourceNote = "";
     private string _activeBackendCore = "";
     private NotifyIcon? _trayIcon;
-    private const string DefaultReleasesRepo = "jkillagen42-cell/war-cabinet-app";
+    private const string DefaultReleasesRepo = "jkillagen42-cell/War-Cabinet";
+    private const string PreviousDefaultReleasesRepo = "jkillagen42-cell/war-cabinet-app";
     private const string DefaultBackendRepo = "jkillagen42-cell/local-war-cabinet-core";
     private const string BackendApiVersion = "0.1.0";
-    private const string MinimumBackendVersion = "0.2.0";
+    private const string MinimumBackendVersion = "0.2.1";
 
-    /// <summary>Settings kept beside the backups; no token or credential is stored unless the player adds one.</summary>
+    /// <summary>Settings beside the backups; GitHub credentials are reused from secure existing providers, never saved here.</summary>
     private sealed class BackendConfig
     {
         public string Python { get; set; } = "";
@@ -88,7 +89,6 @@ internal sealed class MainForm : Form
         public bool AutoUpdateBackend { get; set; } = true;
         public string ReleasesRepo { get; set; } = DefaultReleasesRepo;
         public string BackendRepo { get; set; } = DefaultBackendRepo;
-        public string UpdatesToken { get; set; } = "";
     }
 
     public MainForm()
@@ -558,12 +558,17 @@ internal sealed class MainForm : Form
                             ? rulesetId.GetString() ?? "?" : "?";
                         var apiVersion = root.TryGetProperty("apiVersion", out var apiElement)
                             ? apiElement.GetString() ?? "" : "";
-                        if (!string.IsNullOrWhiteSpace(apiVersion)
-                            && !string.Equals(apiVersion, BackendApiVersion, StringComparison.Ordinal))
+                        var backendVersionCompatible = CompareVersions(
+                            _backendVersion, MinimumBackendVersion) >= 0;
+                        var apiVersionCompatible = string.Equals(
+                            apiVersion, BackendApiVersion, StringComparison.Ordinal);
+                        if (!backendVersionCompatible || !apiVersionCompatible)
                         {
                             compatible = false;
-                            lastError = $"Backend API {apiVersion} is not compatible with this desktop build "
-                                + $"({BackendApiVersion}).";
+                            lastError = $"Incompatible Python backend: package {_backendVersion}, API "
+                                + $"{(string.IsNullOrWhiteSpace(apiVersion) ? "missing" : apiVersion)}. "
+                                + $"This desktop requires backend >= {MinimumBackendVersion} and API "
+                                + $"{BackendApiVersion}; use Backend → Install / update backend automatically.";
                         }
                     }
                     if (!compatible)
@@ -725,6 +730,8 @@ internal sealed class MainForm : Form
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             var root = document.RootElement;
             var config = new BackendConfig();
+            var removeLegacyPlaintextToken = root.TryGetProperty("updatesToken", out _);
+            var migrateDefaultReleaseRepo = false;
             if (root.TryGetProperty("python", out var pythonElement))
                 config.Python = pythonElement.GetString() ?? "";
             if (root.TryGetProperty("core", out var coreElement))
@@ -737,12 +744,17 @@ internal sealed class MainForm : Form
                 config.ReleasesRepo = repoElement.GetString() ?? DefaultReleasesRepo;
             if (root.TryGetProperty("backendRepo", out var backendRepoElement))
                 config.BackendRepo = backendRepoElement.GetString() ?? DefaultBackendRepo;
-            if (root.TryGetProperty("updatesToken", out var tokenElement))
-                config.UpdatesToken = tokenElement.GetString() ?? "";
             if (string.IsNullOrWhiteSpace(config.ReleasesRepo))
                 config.ReleasesRepo = DefaultReleasesRepo;
+            else if (string.Equals(config.ReleasesRepo, PreviousDefaultReleasesRepo,
+                         StringComparison.OrdinalIgnoreCase))
+            {
+                config.ReleasesRepo = DefaultReleasesRepo;
+                migrateDefaultReleaseRepo = true;
+            }
             if (string.IsNullOrWhiteSpace(config.BackendRepo))
                 config.BackendRepo = DefaultBackendRepo;
+            if (removeLegacyPlaintextToken || migrateDefaultReleaseRepo) SaveBackendConfig(config);
             return config;
         }
         catch
@@ -813,9 +825,8 @@ internal sealed class MainForm : Form
         return folders;
     }
 
-    private async Task<string> GithubTokenAsync(BackendConfig config)
+    private async Task<string> GithubTokenAsync()
     {
-        if (!string.IsNullOrWhiteSpace(config.UpdatesToken)) return config.UpdatesToken.Trim();
         foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN" })
         {
             var value = Environment.GetEnvironmentVariable(name);
@@ -892,11 +903,11 @@ internal sealed class MainForm : Form
         var installedLatest = installed.FirstOrDefault() ?? "";
         var repo = string.IsNullOrWhiteSpace(config.BackendRepo)
             ? DefaultBackendRepo : config.BackendRepo.Trim();
-        var token = await GithubTokenAsync(config);
+        var token = await GithubTokenAsync();
         if (string.IsNullOrWhiteSpace(token))
         {
             _backendSourceNote = "No GitHub credential was found for the private backend repository. "
-                + "Sign in with GitHub CLI (gh auth login), set GITHUB_TOKEN, or add updatesToken to backend.json.";
+                + "Sign in with GitHub CLI (gh auth login), use GITHUB_TOKEN/GH_TOKEN, or sign in with Git Credential Manager.";
             return installedLatest;
         }
         var (ok, body, error) = await GithubGetAsync(
@@ -1113,7 +1124,7 @@ internal sealed class MainForm : Form
                 ? _backendError : _backendSourceNote;
             MessageBox.Show(this,
                 "The Python backend could not be installed automatically.\n\n" + detail + "\n\n"
-                + "Sign in to GitHub CLI (gh auth login) or add an updatesToken to backend.json, "
+                + "Sign in with GitHub CLI (gh auth login), use GITHUB_TOKEN/GH_TOKEN, or sign in with Git Credential Manager, "
                 + "then try again. A local core folder can still be chosen as a recovery option.",
                 "War Cabinet Desktop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -1493,8 +1504,9 @@ internal sealed class MainForm : Form
         var config = LoadBackendConfig();
         var repo = string.IsNullOrWhiteSpace(config.ReleasesRepo)
             ? DefaultReleasesRepo : config.ReleasesRepo.Trim();
+        var token = await GithubTokenAsync();
         var (ok, body, error) = await GithubGetAsync(
-            $"https://api.github.com/repos/{repo}/releases?per_page=10", config.UpdatesToken);
+            $"https://api.github.com/repos/{repo}/releases?per_page=10", token);
         if (!ok) return UpdateError(error, _version, repo);
         var latestTag = "";
         var latestVersion = "";
@@ -1585,9 +1597,9 @@ internal sealed class MainForm : Form
         var config = LoadBackendConfig();
         var repo = string.IsNullOrWhiteSpace(config.ReleasesRepo)
             ? DefaultReleasesRepo : config.ReleasesRepo.Trim();
+        var token = await GithubTokenAsync();
         var (ok, body, error) = await GithubGetAsync(
-            $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}",
-            config.UpdatesToken);
+            $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}", token);
         if (!ok) return InstallError(error);
         var installerName = "";
         var installerUrl = "";
@@ -1634,7 +1646,7 @@ internal sealed class MainForm : Form
         if (expected is null && !string.IsNullOrEmpty(sumsUrl)
             && sumsUrl.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase))
         {
-            var sums = await FetchTextAsync(sumsUrl, config.UpdatesToken);
+            var sums = await FetchTextAsync(sumsUrl, token);
             if (sums is not null)
             {
                 foreach (var line in sums.Split('\n'))
@@ -1653,7 +1665,7 @@ internal sealed class MainForm : Form
         }
         if (expected is null || expected.Length != 64)
             return InstallError("No SHA-256 checksum is published for the installer, so it was not installed automatically.");
-        var bytes = await DownloadBytesAsync(installerUrl, config.UpdatesToken);
+        var bytes = await DownloadBytesAsync(installerUrl, token);
         if (bytes is null) return InstallError("The installer could not be downloaded from GitHub.");
         var actual = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
