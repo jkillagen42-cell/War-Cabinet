@@ -17,7 +17,10 @@
 | Tests | `War Cabinet MobileTests/EngineTests.swift`, `windows/WarCabinet.Core.Tests/`, `web/tests/run.mjs` | Swift XCTest (compiled for the simulator), xUnit suite, Node web tests (1,737 checks) |
 | CI | `.github/workflows/build.yml` (iPhone IPA), `windows.yml` (Windows companion), `web.yml` (web tests), `pages.yml` (verify + GitHub Pages deploy), `desktop.yml` (verify + Windows desktop package and release) | |
 
-## Windows observation development build (2026-12-19, working tree)
+## Windows observation development build (2026-12-19, pushed and released as pre-release)
+
+- **Private development release:** `7b865c7` on `jkillagen42-cell/War-Cabinet`, tag [`v1.1.0-desktop-win11`](https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.1.0-desktop-win11) (pre-release). Assets: `WarCabinetDesktopSetup-1.1.0.exe` **37,653,297 bytes**, SHA-256 `1c7bcca259c76546c969ef37f2d3e9632bab56b7b4f8252159375b5882b4de3b`; `WarCabinet-1.1.0-desktop-portable-win-x64.zip` **50,978,119 bytes**, SHA-256 `2cf7568d60c434e92240b4b0258c73f900cd19787d1e525de929588a43804f71`; `SHA256SUMS.txt`. The public `war-cabinet-app` mirror and its 1.0.1 release are untouched and remain the rollback option.
+- **CI on the private repository:** desktop workflow passed (web verification and the Windows host/installer/portable job); web tests passed; Pages deploy skipped on the private repository; the WPF companion workflow still fails on the pre-existing missing `shared/parity-corpus.json` (70/75 tests pass); the iOS build job was still running when checked.
 
 - **Diagnostics panel:** Intel tab panel reading `GET /v1/campaigns/{uid}/diagnostics` — detected window, capture method/state, LiveRecon counters, last successful capture, recent recognition results, saved intelligence counts, database schema/size/backups, ministry and Inspector General activity, dependency status and errors.
 - **Automatic game clock:** recognised text (pasted and LiveRecon OCR) records the in-game day and speed; the Command screen has a small form to record the game day/speed when OCR cannot read them; freshness uses the last observation time.

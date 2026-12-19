@@ -61,9 +61,10 @@ Dependencies shows the same state from the app.
 - **Private development builds:** the desktop workflow on the private
   `War-Cabinet` repository publishes its release as a pre-release
   (`v<version>-desktop-win11`) with the installer, portable zip and
-  `SHA256SUMS.txt`; the public `war-cabinet-app` 1.0.1 release stays in place
-  as the rollback option. The 1.1.0 web files are not yet deployed to the
-  public PWA.
+  `SHA256SUMS.txt`. The 1.1.0 development build is
+  [`v1.1.0-desktop-win11`](https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.1.0-desktop-win11);
+  the public `war-cabinet-app` 1.0.1 release stays in place as the rollback
+  option, and the 1.1.0 web files are not yet deployed to the public PWA.
 
 ## What is stored where
 
