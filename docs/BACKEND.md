@@ -9,24 +9,34 @@ engine, exactly as before.
 Python ruleset `cow-2.0-2026.12`, pasted-text classification and provisional
 intelligence with conflicts, the order approval lifecycle, the strategic
 briefing, the advisor chat (local text model if Ollama is reachable, otherwise
-stored records only), automatic detection of the Call of War window and
-continuous passive LiveRecon (client-area capture and OCR, no input to the game,
-AI vision off).
+stored records only), automatic detection of the Call of War window, continuous
+passive LiveRecon (client-area capture and OCR, no input to the game, AI vision
+off), and the guided **Collect All Intelligence** workflow.
 
 ## Connecting on Windows 11
 
 1. Install Python 3 on the PC (standard library only for the API; Pillow and
    pytesseract for LiveRecon OCR).
-2. Keep the `local-war-cabinet-core` folder (the one containing `lwc\api.py`)
-   somewhere on the PC.
-3. In War Cabinet Desktop choose **Backend → Connect backend**. The first time,
-   choose the `local-war-cabinet-core` folder; the choice is saved in
-   `%LOCALAPPDATA%\WarCabinet\Desktop\backend.json`. An optional `python`
-   path can be set in the same file if `python` and `py -3` are not on PATH.
+2. In War Cabinet Desktop choose **Backend → Connect backend**, or use
+   **Backend → Install / update backend automatically**. When no local backend
+   folder is configured, the shell reads the newest compatible release from the
+   private `jkillagen42-cell/local-war-cabinet-core` repository, verifies its
+   SHA-256 checksum, installs it under
+   `%LOCALAPPDATA%\LocalWarCabinet\backend\<version>` and keeps earlier
+   versions for recovery. GitHub credentials are found from `updatesToken` in
+   `backend.json`, `GITHUB_TOKEN`/`GH_TOKEN`, `gh auth token`, or the stored
+   Git credential; the private source is never downloaded anonymously or
+   published.
+3. A local `local-war-cabinet-core` folder can still be set in `backend.json`
+   (`core`), through `LWC_CORE`, or with the manual folder picker as a recovery
+   option. An optional `python` path can be set in the same file if `python`
+   and `py -3` are not on PATH.
 4. The status line shows **Backend: connected (version, ruleset)**. The desktop
    app and the web app then show the Python rounds; opening the Call of War
    window is detected automatically and LiveRecon starts for the open round
-   (the window is read through its client area only).
+   (the window is read through its client area only). If a newly downloaded
+   backend fails `/health` or has an incompatible API version, the shell stops it
+   and falls back to the previous installed version.
 
 **Backend → Disconnect backend** stops the sidecar; the app returns to Offline
 preview with its local copy. The sidecar also exits with the desktop app.
@@ -36,40 +46,65 @@ Cabinet** starts the sidecar (and reconnects the page) on every launch. On the
 first connect, the desktop shell checks Python 3, pillow, pytesseract and
 Tesseract OCR; missing ones are installed with winget (`Python.Python.3.12`,
 `UB-Mannheim.TesseractOCR`) and `pip install --user`. **Backend → Install
-backend dependencies…** runs the same check on demand. Settings → Backend
-Dependencies shows the same state from the app.
+backend dependencies…** runs the same check on demand; **Backend → Install /
+update backend automatically** prepares the verified private backend runtime.
+Settings → Backend Dependencies shows the same state from the app.
+
+## Collect All Intelligence
+
+- **Collect All Intelligence** (Command) opens a persisted, guided checklist for
+  fifteen groups: game clock, national status, resources/hourly production,
+  Province Administration, territory ownership, army lists, army composition,
+  construction/production queues, research, diplomacy/coalitions, player profile,
+  espionage, battle reports, victory points and strategic geography.
+- It never clicks, scrolls, types or reads game memory. LiveRecon reads the
+  panels the player opens; the checklist advances only when campaign memory has
+  fresh, supported evidence. Unknown values stay missing.
+- **Quick Update** targets only the currently missing/stale groups;
+  **Start/Pause Live Monitoring** controls passive capture; **Deep Cabinet
+  Analysis** queues the full briefing on a bounded one-worker background queue;
+  **Missing Intelligence** lists the outstanding panels and guidance.
+- The panel shows progress percentage, current operation, missing information and
+  a rough time estimate; sessions can be paused, resumed, cancelled and are
+  recovered paused after a backend restart. Completion is published as an event,
+  triggers a Windows notification, and automatically convenes the deep Cabinet
+  analysis while campaign data and rollback stay intact.
 
 ## Diagnostics, Update Center and rollback
 
-- **Diagnostics panel (Intel tab):** shows the detected game window, capture
-  method and live state, frames/analysed/errors, last successful capture,
-  recent recognition results, saved intelligence counts, database schema/size and
-  backups, ministry and Inspector General activity, dependencies and errors. It
-  reads `GET /v1/campaigns/{uid}/diagnostics` and refreshes while the tab is
-  open; the data comes from the running backend only.
+- **Diagnostics (Intel and its own desktop sidebar entry):** separates capture
+  attempts, changed frames, duplicate skips, queue-replaced frames, capture
+  errors, unreadable screens and inactive-window skips; measures capture rate,
+  OCR time, queue wait, storage, ministry analysis, API response and SQLite
+  operation times; shows the detected game window, recognition results, saved
+  intelligence counts, database schema/size/backups, dependencies and errors. It
+  reads `GET /v1/campaigns/{uid}/diagnostics`; the data comes from the running
+  backend only.
+- **SQLite and live reliability:** connections use WAL, `synchronous=NORMAL` and
+  a 15-second busy timeout; backups use SQLite's online backup API after a WAL
+  checkpoint. Snapshots use cached geography instead of re-syncing every intel
+  row, and live OCR skips frames when the active window title is not Call of War.
 - **Update Center (Settings):** checks GitHub releases, shows the latest
-  version and notes, and installs a stable update only when the installer's
-  SHA-256 checksum matches (GitHub asset digest or the published
-  `SHA256SUMS.txt`). The verified installer is saved under
-  `%LOCALAPPDATA%\WarCabinet\Desktop\updates`, the sidecar is stopped, the
-  per-user installer runs silently, the app closes, and the installer reopens
-  the app; campaign data in both data folders is kept. By default it checks
-  `jkillagen42-cell/war-cabinet-app`; set `releasesRepo` (and optionally
-  `updatesToken`) in `backend.json` to check a private development repository.
-  Pre-release builds are offered through the release page rather than installed
-  automatically.
+  version and notes, and installs an update (including verified pre-release
+  development builds) only when the installer's SHA-256 checksum matches (GitHub
+  asset digest or the published `SHA256SUMS.txt`). The verified installer is
+  saved under `%LOCALAPPDATA%\WarCabinet\Desktop\updates`, the sidecar is
+  stopped, the per-user installer runs silently, the app closes, and the
+  installer reopens the app; campaign data in both data folders is kept. By
+  default it checks `jkillagen42-cell/war-cabinet-app`; set `releasesRepo` (and
+  optionally `updatesToken`) in `backend.json` to check a private development
+  repository.
 - **Private development builds:** the desktop workflow on the private
   `War-Cabinet` repository publishes its release as a pre-release
   (`v<version>-desktop-win11`) with the installer, portable zip and
-  `SHA256SUMS.txt`. The 1.1.0 development build is
-  [`v1.1.0-desktop-win11`](https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.1.0-desktop-win11);
-  the public `war-cabinet-app` 1.0.1 release stays in place as the rollback
-  option, and the 1.1.0 web files are not yet deployed to the public PWA.
+  `SHA256SUMS.txt`. The 1.2.0 development build can be installed through the
+  same verified Update Center; the public `war-cabinet-app` 1.0.1 release and
+  earlier private builds remain available for rollback.
 
 ## What is stored where
 
 - Campaign memory, intel, orders and history: `%LOCALAPPDATA%\LocalWarCabinet\cabinet.db`
-  (schema v10; a timestamped backup is written under `backups\` before a
+  (schema v11; a timestamped backup is written under `backups\` before a
   migration and on start).
 - Browser copy: `localStorage` (`warCabinet.web.v1`) is a synced replica while
   connected, and the offline store when disconnected.

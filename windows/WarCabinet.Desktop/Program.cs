@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Reflection;
@@ -70,7 +71,13 @@ internal sealed class MainForm : Form
     private bool _tesseractInstallTried;
     private string _tesseractPath = "";
     private string _environmentNote = "";
+    private string _backendSourceNote = "";
+    private string _activeBackendCore = "";
+    private NotifyIcon? _trayIcon;
     private const string DefaultReleasesRepo = "jkillagen42-cell/war-cabinet-app";
+    private const string DefaultBackendRepo = "jkillagen42-cell/local-war-cabinet-core";
+    private const string BackendApiVersion = "0.1.0";
+    private const string MinimumBackendVersion = "0.2.0";
 
     /// <summary>Settings kept beside the backups; no token or credential is stored unless the player adds one.</summary>
     private sealed class BackendConfig
@@ -78,7 +85,9 @@ internal sealed class MainForm : Form
         public string Python { get; set; } = "";
         public string Core { get; set; } = "";
         public bool AutoStart { get; set; }
+        public bool AutoUpdateBackend { get; set; } = true;
         public string ReleasesRepo { get; set; } = DefaultReleasesRepo;
+        public string BackendRepo { get; set; } = DefaultBackendRepo;
         public string UpdatesToken { get; set; } = "";
     }
 
@@ -132,6 +141,7 @@ internal sealed class MainForm : Form
         _autoStartBackendItem = new ToolStripMenuItem("Start backend with War Cabinet", null, (_, _) => ToggleAutoStart()) { CheckOnClick = true };
         _autoStartBackendItem.Checked = LoadBackendConfig().AutoStart;
         var installDependencies = new ToolStripMenuItem("Install backend dependencies…", null, async (_, _) => await InstallDependenciesFromMenuAsync());
+        var prepareBackend = new ToolStripMenuItem("Install / update backend automatically", null, async (_, _) => await PrepareBackendFromMenuAsync());
         backend.DropDownItems.AddRange(new ToolStripItem[]
         {
             _backendStatusItem,
@@ -139,6 +149,7 @@ internal sealed class MainForm : Form
             _connectBackendItem,
             _disconnectBackendItem,
             _autoStartBackendItem,
+            prepareBackend,
             installDependencies,
         });
 
@@ -161,7 +172,12 @@ internal sealed class MainForm : Form
         MainMenuStrip = menu;
 
         Load += async (_, _) => await InitialiseAsync();
-        FormClosed += (_, _) => StopBackend();
+        FormClosed += (_, _) =>
+        {
+            StopBackend();
+            try { _trayIcon?.Dispose(); } catch { /* closing */ }
+            _trayIcon = null;
+        };
     }
 
     private const string ReleasesUrl = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
@@ -287,6 +303,16 @@ internal sealed class MainForm : Form
                     Reply(id, "true");
                     break;
                 }
+                case "notify":
+                {
+                    var title = root.TryGetProperty("title", out var titleElement)
+                        ? titleElement.GetString() ?? "War Cabinet" : "War Cabinet";
+                    var message = root.TryGetProperty("message", out var messageElement)
+                        ? messageElement.GetString() ?? "" : "";
+                    NotifyUser(title, message);
+                    Reply(id, "true");
+                    break;
+                }
                 case "backend":
                 {
                     if (_backendProcess is not null && _backendProcess.HasExited) StopBackend();
@@ -386,16 +412,25 @@ internal sealed class MainForm : Form
         if (_backendStarting) return false;
         _backendStarting = true;
         _backendError = "";
+        _backendSourceNote = "";
         lock (_backendErrorLines) { _backendErrorLines.Clear(); }
         UpdateBackendMenu("starting");
         try
         {
             var config = LoadBackendConfig();
-            var core = ResolveCoreFolder(config.Core);
+            var core = "";
+            if (config.AutoUpdateBackend)
+                core = await EnsureBackendSourceAsync(config);
+            if (string.IsNullOrWhiteSpace(core))
+                core = ResolveCoreFolder(config.Core, allowPicker: false);
+            if (string.IsNullOrWhiteSpace(core) && !config.AutoUpdateBackend)
+                core = ResolveCoreFolder(config.Core, allowPicker: true);
             if (string.IsNullOrWhiteSpace(core))
             {
                 if (string.IsNullOrWhiteSpace(_backendError))
-                    _backendError = "The local-war-cabinet-core folder was not chosen.";
+                    _backendError = string.IsNullOrWhiteSpace(_backendSourceNote)
+                        ? "The local-war-cabinet-core folder was not chosen."
+                        : _backendSourceNote;
                 return false;
             }
             var pythonData = Path.Combine(
@@ -407,16 +442,29 @@ internal sealed class MainForm : Form
                     ? "The Python backend dependencies are not ready." : _environmentNote;
                 return false;
             }
-            var candidates = new List<(string File, string Prefix)>();
+            var pythonCandidates = new List<(string File, string Prefix)>();
             if (!string.IsNullOrWhiteSpace(_pythonFile))
-                candidates.Add((_pythonFile, _pythonPrefix));
-            if (candidates.Count == 0)
+                pythonCandidates.Add((_pythonFile, _pythonPrefix));
+            if (pythonCandidates.Count == 0)
             {
-                candidates.Add(("python", ""));
-                candidates.Add(("py", "-3"));
+                pythonCandidates.Add(("python", ""));
+                pythonCandidates.Add(("py", "-3"));
             }
+            var coreCandidates = new List<string>();
+            if (!string.IsNullOrWhiteSpace(core)) coreCandidates.Add(core);
+            foreach (var installed in InstalledBackendFolders())
+            {
+                if (!coreCandidates.Any(item => string.Equals(
+                        Path.GetFullPath(item), Path.GetFullPath(installed),
+                        StringComparison.OrdinalIgnoreCase)))
+                    coreCandidates.Add(installed);
+            }
+            var attempts = new List<(string File, string Prefix, string Core)>();
+            foreach (var coreCandidate in coreCandidates)
+                foreach (var candidate in pythonCandidates)
+                    attempts.Add((candidate.File, candidate.Prefix, coreCandidate));
             var lastError = "";
-            foreach (var candidate in candidates)
+            foreach (var candidate in attempts)
             {
                 Process? process = null;
                 try
@@ -426,7 +474,7 @@ internal sealed class MainForm : Form
                     {
                         FileName = candidate.File,
                         Arguments = arguments,
-                        WorkingDirectory = core,
+                        WorkingDirectory = candidate.Core,
                         UseShellExecute = false,
                         CreateNoWindow = true,
                         RedirectStandardOutput = true,
@@ -498,6 +546,7 @@ internal sealed class MainForm : Form
                         process = null;
                         continue;
                     }
+                    var compatible = true;
                     using (var healthDocument = JsonDocument.Parse(healthJson))
                     {
                         var root = healthDocument.RootElement;
@@ -507,10 +556,26 @@ internal sealed class MainForm : Form
                             && ruleset.ValueKind == JsonValueKind.Object
                             && ruleset.TryGetProperty("id", out var rulesetId)
                             ? rulesetId.GetString() ?? "?" : "?";
+                        var apiVersion = root.TryGetProperty("apiVersion", out var apiElement)
+                            ? apiElement.GetString() ?? "" : "";
+                        if (!string.IsNullOrWhiteSpace(apiVersion)
+                            && !string.Equals(apiVersion, BackendApiVersion, StringComparison.Ordinal))
+                        {
+                            compatible = false;
+                            lastError = $"Backend API {apiVersion} is not compatible with this desktop build "
+                                + $"({BackendApiVersion}).";
+                        }
+                    }
+                    if (!compatible)
+                    {
+                        TryKill(process);
+                        process = null;
+                        continue;
                     }
                     _backendProcess = process;
                     _backendBaseUrl = baseUrl;
                     _backendToken = token;
+                    _activeBackendCore = candidate.Core;
                     _backendError = "";
                     UpdateBackendMenu("connected");
                     await InvokePageAsync("backendReady");
@@ -611,7 +676,7 @@ internal sealed class MainForm : Form
         if (InvokeRequired) BeginInvoke((Action)Apply); else Apply();
     }
 
-    private string ResolveCoreFolder(string configured)
+    private string ResolveCoreFolder(string configured, bool allowPicker = true)
     {
         var candidates = new List<string>();
         if (!string.IsNullOrWhiteSpace(configured)) candidates.Add(configured!);
@@ -619,6 +684,7 @@ internal sealed class MainForm : Form
         if (!string.IsNullOrWhiteSpace(env)) candidates.Add(env!);
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "local-war-cabinet-core"));
         candidates.Add(Path.Combine(Environment.CurrentDirectory, "local-war-cabinet-core"));
+        candidates.AddRange(InstalledBackendFolders());
         foreach (var candidate in candidates)
         {
             try
@@ -631,6 +697,7 @@ internal sealed class MainForm : Form
                 // try the next location
             }
         }
+        if (!allowPicker) return "";
         using var dialog = new FolderBrowserDialog
         {
             Description = "Choose the local-war-cabinet-core folder (it contains lwc\\api.py).",
@@ -664,12 +731,18 @@ internal sealed class MainForm : Form
                 config.Core = coreElement.GetString() ?? "";
             if (root.TryGetProperty("autoStart", out var autoElement))
                 config.AutoStart = autoElement.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("autoUpdateBackend", out var updateBackendElement))
+                config.AutoUpdateBackend = updateBackendElement.ValueKind != JsonValueKind.False;
             if (root.TryGetProperty("releasesRepo", out var repoElement))
                 config.ReleasesRepo = repoElement.GetString() ?? DefaultReleasesRepo;
+            if (root.TryGetProperty("backendRepo", out var backendRepoElement))
+                config.BackendRepo = backendRepoElement.GetString() ?? DefaultBackendRepo;
             if (root.TryGetProperty("updatesToken", out var tokenElement))
                 config.UpdatesToken = tokenElement.GetString() ?? "";
             if (string.IsNullOrWhiteSpace(config.ReleasesRepo))
                 config.ReleasesRepo = DefaultReleasesRepo;
+            if (string.IsNullOrWhiteSpace(config.BackendRepo))
+                config.BackendRepo = DefaultBackendRepo;
             return config;
         }
         catch
@@ -693,6 +766,308 @@ internal sealed class MainForm : Form
         }
     }
 
+    // MARK: Automatic Python backend installation and recovery
+
+    private static string InstalledBackendRoot() =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "LocalWarCabinet", "backend");
+
+    private static string BackendFolderVersion(string folder)
+    {
+        try
+        {
+            var marker = Path.Combine(folder, "version.txt");
+            if (File.Exists(marker))
+            {
+                var marked = VersionFromText(File.ReadAllText(marker));
+                if (!string.IsNullOrWhiteSpace(marked)) return marked!;
+            }
+            return VersionFromText(Path.GetFileName(folder)) ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    private List<string> InstalledBackendFolders()
+    {
+        var root = InstalledBackendRoot();
+        var folders = new List<string>();
+        try
+        {
+            if (!Directory.Exists(root)) return folders;
+            foreach (var folder in Directory.EnumerateDirectories(root))
+            {
+                if (Path.GetFileName(folder).StartsWith(".", StringComparison.Ordinal)) continue;
+                if (!File.Exists(Path.Combine(folder, "lwc", "api.py"))) continue;
+                folders.Add(folder);
+            }
+        }
+        catch
+        {
+            return folders;
+        }
+        folders.Sort((left, right) => CompareVersions(
+            BackendFolderVersion(right), BackendFolderVersion(left)));
+        return folders;
+    }
+
+    private async Task<string> GithubTokenAsync(BackendConfig config)
+    {
+        if (!string.IsNullOrWhiteSpace(config.UpdatesToken)) return config.UpdatesToken.Trim();
+        foreach (var name in new[] { "GITHUB_TOKEN", "GH_TOKEN" })
+        {
+            var value = Environment.GetEnvironmentVariable(name);
+            if (!string.IsNullOrWhiteSpace(value)) return value!.Trim();
+        }
+        try
+        {
+            var (code, stdout, _stderr) = await RunToolAsync("gh", "auth token", 15000);
+            if (code == 0 && !string.IsNullOrWhiteSpace(stdout))
+                return stdout.Trim().Split('\n')[0].Trim();
+        }
+        catch
+        {
+            // gh is optional
+        }
+        return await GitCredentialTokenAsync();
+    }
+
+    private static async Task<string> GitCredentialTokenAsync()
+    {
+        try
+        {
+            var info = new ProcessStartInfo
+            {
+                FileName = "git",
+                Arguments = "credential fill",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            using var process = new Process { StartInfo = info };
+            if (!process.Start()) return "";
+            await process.StandardInput.WriteAsync("protocol=https\nhost=github.com\n\n");
+            process.StandardInput.Close();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            using var cancellation = new CancellationTokenSource(15000);
+            try
+            {
+                await process.WaitForExitAsync(cancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                TryKill(process);
+                return "";
+            }
+            var stdout = await stdoutTask;
+            await stderrTask;
+            foreach (var line in stdout.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.StartsWith("password=", StringComparison.Ordinal))
+                    return trimmed.Substring(9).Trim();
+            }
+        }
+        catch
+        {
+            // no stored Git credential is available
+        }
+        return "";
+    }
+
+    /// <summary>
+    /// Selects the newest compatible private backend release, verifies its SHA-256
+    /// checksum and installs it under %LOCALAPPDATA%\LocalWarCabinet\backend.
+    /// On any failure the previously installed version is kept and returned.
+    /// </summary>
+    private async Task<string> EnsureBackendSourceAsync(BackendConfig config)
+    {
+        var installed = InstalledBackendFolders();
+        var installedLatest = installed.FirstOrDefault() ?? "";
+        var repo = string.IsNullOrWhiteSpace(config.BackendRepo)
+            ? DefaultBackendRepo : config.BackendRepo.Trim();
+        var token = await GithubTokenAsync(config);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            _backendSourceNote = "No GitHub credential was found for the private backend repository. "
+                + "Sign in with GitHub CLI (gh auth login), set GITHUB_TOKEN, or add updatesToken to backend.json.";
+            return installedLatest;
+        }
+        var (ok, body, error) = await GithubGetAsync(
+            $"https://api.github.com/repos/{repo}/releases?per_page=20", token);
+        if (!ok)
+        {
+            _backendSourceNote = "The backend release list could not be read: " + error
+                + (string.IsNullOrWhiteSpace(installedLatest) ? "" : " Using the installed backend.");
+            return installedLatest;
+        }
+        var candidates = new List<(string Version, string Tag, string ZipName, string ZipUrl,
+            string Digest, string SumsUrl)>();
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                _backendSourceNote = "GitHub returned an unexpected backend release list.";
+                return installedLatest;
+            }
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                if (release.TryGetProperty("draft", out var draft) && draft.GetBoolean()) continue;
+                var tag = release.TryGetProperty("tag_name", out var tagElement)
+                    ? tagElement.GetString() ?? "" : "";
+                var assets = new List<(string Name, string Url, string Digest)>();
+                if (release.TryGetProperty("assets", out var assetsElement)
+                    && assetsElement.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var asset in assetsElement.EnumerateArray())
+                    {
+                        assets.Add((
+                            asset.TryGetProperty("name", out var nameProperty)
+                                ? nameProperty.GetString() ?? "" : "",
+                            asset.TryGetProperty("browser_download_url", out var urlProperty)
+                                ? urlProperty.GetString() ?? "" : "",
+                            asset.TryGetProperty("digest", out var digestProperty)
+                                ? digestProperty.GetString() ?? "" : ""));
+                    }
+                }
+                var zip = assets.FirstOrDefault(asset =>
+                    asset.Name.StartsWith("war-cabinet-backend-", StringComparison.OrdinalIgnoreCase)
+                    && asset.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrWhiteSpace(zip.Name) || string.IsNullOrWhiteSpace(zip.Url)) continue;
+                var version = VersionFromText(tag) ?? VersionFromText(zip.Name) ?? "";
+                if (string.IsNullOrWhiteSpace(version)
+                    || CompareVersions(version, MinimumBackendVersion) < 0) continue;
+                var sums = assets.FirstOrDefault(asset =>
+                    asset.Name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
+                candidates.Add((version, tag, zip.Name, zip.Url, zip.Digest, sums.Url));
+            }
+        }
+        catch (Exception parseError)
+        {
+            _backendSourceNote = "The backend release list could not be read: " + parseError.Message
+                + (string.IsNullOrWhiteSpace(installedLatest) ? "" : ". Using the installed backend.");
+            return installedLatest;
+        }
+        var chosen = candidates
+            .OrderByDescending(item => item.Version, Comparer<string>.Create(CompareVersions))
+            .FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(chosen.Version))
+        {
+            _backendSourceNote = "No compatible backend runtime (version "
+                + MinimumBackendVersion + " or newer) was found in the private repository.";
+            return installedLatest;
+        }
+        if (!string.IsNullOrWhiteSpace(installedLatest)
+            && CompareVersions(BackendFolderVersion(installedLatest), chosen.Version) >= 0)
+        {
+            _backendSourceNote = $"Using installed backend {BackendFolderVersion(installedLatest)}.";
+            return installedLatest;
+        }
+        if (!config.AutoUpdateBackend) return installedLatest;
+        try
+        {
+            string? expected = null;
+            if (!string.IsNullOrWhiteSpace(chosen.Digest)
+                && chosen.Digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+                expected = chosen.Digest.Substring(7).Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(expected) && !string.IsNullOrWhiteSpace(chosen.SumsUrl))
+            {
+                var sums = await FetchTextAsync(chosen.SumsUrl, token);
+                if (sums is not null)
+                {
+                    foreach (var line in sums.Split('\n'))
+                    {
+                        var parts = line.Trim().Split(new[] { ' ', '\t' },
+                            StringSplitOptions.RemoveEmptyEntries);
+                        if (parts.Length >= 2
+                            && parts[1].TrimStart('*').Equals(chosen.ZipName,
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            expected = parts[0].ToLowerInvariant();
+                            break;
+                        }
+                    }
+                }
+            }
+            if (expected is null || expected.Length != 64)
+            {
+                _backendSourceNote = "The backend release has no published SHA-256 checksum; keeping "
+                    + (string.IsNullOrWhiteSpace(installedLatest)
+                        ? "the automatic install off." : "the installed backend.");
+                return installedLatest;
+            }
+            var bytes = await DownloadBytesAsync(chosen.ZipUrl, token);
+            if (bytes is null)
+            {
+                _backendSourceNote = "The backend runtime could not be downloaded from the private repository.";
+                return installedLatest;
+            }
+            var actual = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                _backendSourceNote = "The backend runtime checksum did not match; nothing was replaced.";
+                return installedLatest;
+            }
+            var root = InstalledBackendRoot();
+            Directory.CreateDirectory(root);
+            var target = Path.Combine(root, chosen.Version);
+            if (File.Exists(Path.Combine(target, "lwc", "api.py"))) return target;
+            var temporaryZip = Path.Combine(Path.GetTempPath(),
+                $"war-cabinet-backend-{Guid.NewGuid():N}.zip");
+            var temporaryFolder = Path.Combine(root, $".install-{Guid.NewGuid():N}");
+            try
+            {
+                await File.WriteAllBytesAsync(temporaryZip, bytes);
+                Directory.CreateDirectory(temporaryFolder);
+                ZipFile.ExtractToDirectory(temporaryZip, temporaryFolder);
+                var extracted = temporaryFolder;
+                if (!File.Exists(Path.Combine(extracted, "lwc", "api.py")))
+                {
+                    extracted = "";
+                    foreach (var folder in Directory.EnumerateDirectories(temporaryFolder))
+                    {
+                        if (File.Exists(Path.Combine(folder, "lwc", "api.py")))
+                        {
+                            extracted = folder;
+                            break;
+                        }
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(extracted))
+                    throw new InvalidOperationException("The archive does not contain lwc\\api.py.");
+                if (Directory.Exists(target)) Directory.Delete(target, true);
+                Directory.Move(extracted, target);
+                File.WriteAllText(Path.Combine(target, "version.txt"), chosen.Version);
+                foreach (var old in InstalledBackendFolders().Skip(4))
+                {
+                    try { Directory.Delete(old, true); } catch { /* keep for recovery */ }
+                }
+                _backendSourceNote = $"Backend {chosen.Version} installed and verified "
+                    + $"(SHA-256 {actual.Substring(0, 12)}…).";
+                return target;
+            }
+            finally
+            {
+                try { if (File.Exists(temporaryZip)) File.Delete(temporaryZip); } catch { /* cleanup */ }
+                try { if (Directory.Exists(temporaryFolder)) Directory.Delete(temporaryFolder, true); }
+                catch { /* cleanup */ }
+            }
+        }
+        catch (Exception installError)
+        {
+            _backendSourceNote = "Automatic backend installation failed: " + installError.Message
+                + (string.IsNullOrWhiteSpace(installedLatest) ? "" : ". Using the installed backend.");
+            return installedLatest;
+        }
+    }
+
     // MARK: Dependencies, environment and updates
 
     private void ToggleAutoStart()
@@ -702,6 +1077,56 @@ internal sealed class MainForm : Form
         SaveBackendConfig(config);
         if (config.AutoStart && (_backendProcess is null || _backendProcess.HasExited))
             _ = StartBackendAsync();
+    }
+
+    private void NotifyUser(string title, string message)
+    {
+        try
+        {
+            _trayIcon ??= new NotifyIcon
+            {
+                Icon = SystemIcons.Information,
+                Text = "War Cabinet",
+                Visible = true,
+            };
+            _trayIcon.BalloonTipTitle = string.IsNullOrWhiteSpace(title) ? "War Cabinet" : title;
+            _trayIcon.BalloonTipText = string.IsNullOrWhiteSpace(message) ? "War Cabinet update." : message;
+            _trayIcon.ShowBalloonTip(5000);
+        }
+        catch
+        {
+            // Notifications are best effort; the web app also shows a toast.
+        }
+    }
+
+    private async Task PrepareBackendFromMenuAsync()
+    {
+        if (_backendStarting) return;
+        var config = LoadBackendConfig();
+        _backendSourceNote = "";
+        var core = await EnsureBackendSourceAsync(config);
+        if (string.IsNullOrWhiteSpace(core))
+            core = ResolveCoreFolder(config.Core, allowPicker: true);
+        if (string.IsNullOrWhiteSpace(core))
+        {
+            var detail = string.IsNullOrWhiteSpace(_backendSourceNote)
+                ? _backendError : _backendSourceNote;
+            MessageBox.Show(this,
+                "The Python backend could not be installed automatically.\n\n" + detail + "\n\n"
+                + "Sign in to GitHub CLI (gh auth login) or add an updatesToken to backend.json, "
+                + "then try again. A local core folder can still be chosen as a recovery option.",
+                "War Cabinet Desktop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _activeBackendCore = core;
+        await EnsureEnvironmentAsync(true);
+        MessageBox.Show(this,
+            "Backend is ready.\n\n"
+            + (string.IsNullOrWhiteSpace(_backendSourceNote) ? "" : _backendSourceNote + "\n\n")
+            + "Use Connect backend or Start backend with War Cabinet to run it.",
+            "War Cabinet Desktop", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        UpdateBackendMenu(_backendProcess is not null && !_backendProcess.HasExited
+            ? "connected" : "offline");
     }
 
     private async Task InstallDependenciesFromMenuAsync()
@@ -896,12 +1321,15 @@ internal sealed class MainForm : Form
             packages = new { pillow, pytesseract, ready = _packagesReady },
             tesseract = new { found = !string.IsNullOrWhiteSpace(tesseract), path = tesseract },
             note = _environmentNote,
+            sourceNote = _backendSourceNote,
             autoStart = LoadBackendConfig().AutoStart,
+            autoUpdateBackend = LoadBackendConfig().AutoUpdateBackend,
             backend = new
             {
                 connected = _backendProcess is not null && !_backendProcess.HasExited,
                 version = _backendVersion, ruleset = _backendRuleset,
-                lastError = _backendError,
+                lastError = _backendError, core = _activeBackendCore,
+                sourceNote = _backendSourceNote,
             },
         });
     }

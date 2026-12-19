@@ -22,9 +22,12 @@ needed), so the user installs or unzips one thing and double-clicks.
 
 - Opens directly — **no PowerShell, no command prompt, no server needed**. The web
   files are served to the window from a local virtual host
-  (`https://warcabinet.local`), mapped to the bundled `WebContent/` folder. An
-  optional Python backend sidecar runs on loopback only when connected from the
-  **Backend** menu (see `docs/BACKEND.md`).
+  (`https://warcabinet.local`), mapped to the bundled `WebContent/` folder.
+  The optional Python backend sidecar runs on loopback only when connected from
+  the **Backend** menu; **Backend → Install / update backend automatically**
+  downloads the verified runtime from the private backend repository release
+  (using the stored GitHub credential or `gh auth token`), checks its SHA-256
+  checksum and keeps earlier versions for recovery (see `docs/BACKEND.md`).
 - **Native Save/Open dialogs** for export, import and restore (File menu and
   the app's own buttons).
 - **Automatic backups**: a timestamped backup is written whenever campaign data
@@ -41,6 +44,14 @@ needed), so the user installs or unzips one thing and double-clicks.
   Connect backend** is optional and connects the Python backend over loopback for
   its authoritative campaign memory, automatic game-window detection and
   continuous passive LiveRecon; without it the app stays in Offline preview.
+- **Desktop command centre:** at desktop width (1000 px and wider) the shared web
+  app shows a persistent navigation sidebar, the main workspace and a command
+  rail with live monitoring, collection progress, Chief of Staff recommendations
+  and diagnostics. The narrow iPhone layout remains a bottom-tab app.
+- **Collect All Intelligence:** the Command screen provides five primary
+  controls — Collect All Intelligence, Quick Update, Start/Pause Live Monitoring,
+  Deep Cabinet Analysis and Missing Intelligence — plus a persisted progress
+  checklist and completion notification.
 
 ## Data, version, updates and rollback
 
@@ -51,11 +62,12 @@ needed), so the user installs or unzips one thing and double-clicks.
 - **Version:** `web/version.json` is the single source; it is shown in the
   window title, in About, and in the app's Settings. The installer, the
   portable zip and the release tag carry the same version.
-- **Updates:** download the newer `WarCabinetDesktopSetup-<version>.exe` from
-  the Releases page and run it — it installs over the old version and keeps
-  your data and backups. Portable users replace `WarCabinetDesktop.exe` and
-  `WebContent/` with the new zip's. The app shows its version and links to
-  the Releases page; it never updates itself silently and needs no network.
+- **Updates:** use Settings → Update Center to check GitHub releases and install
+  a verified update, including verified pre-release development builds; the
+  installer keeps your data and backups. Portable users replace
+  `WarCabinetDesktop.exe` and `WebContent/` with the new zip's. The app shows
+  its version and links to the Releases page; it never updates itself silently
+  and needs no network unless you check for an update.
 - **Rollback:**
   - *Data* — Settings → Restore Backup… (or File → Restore Backup…) and pick a
     timestamped backup. Nothing is deleted first; the restore behaves like an

@@ -18,12 +18,16 @@
 </head>
 <body>
 <div id="app">
-  <header id="topbar">
-    <div class="wordmark">WAR CABINET</div>
-    <div id="round-picker"></div>
-    <div id="top-actions"></div>
-  </header>
-  <main id="view" aria-live="polite"></main>
+  <aside id="sidebar" aria-label="Command navigation"></aside>
+  <div id="workspace">
+    <header id="topbar">
+      <div class="wordmark">WAR CABINET</div>
+      <div id="round-picker"></div>
+      <div id="top-actions"></div>
+    </header>
+    <main id="view" aria-live="polite"></main>
+  </div>
+  <aside id="rail" aria-label="Command rail"></aside>
   <nav id="tabbar" aria-label="Sections"></nav>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>

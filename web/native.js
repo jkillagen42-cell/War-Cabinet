@@ -71,6 +71,8 @@ export const native = {
   environment: () => call("environment"),
   /** Asks the desktop shell to install any missing backend dependencies. */
   setupDependencies: () => call("setupDependencies"),
+  /** Shows a Windows notification; the browser PWA uses its in-app toast instead. */
+  notify: (title, message) => call("notify", { title, message }),
   /** Checks GitHub releases for a verified desktop update. */
   checkUpdates: () => call("updatesCheck"),
   /** Downloads, verifies and runs a release installer. Resolves the shell's report. */

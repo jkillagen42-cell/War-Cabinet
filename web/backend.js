@@ -12,7 +12,7 @@ export class BackendError extends Error {
   }
 }
 
-export const DEFAULT_TIMEOUT_MS = 8000;
+export const DEFAULT_TIMEOUT_MS = 20000;
 
 export class BackendClient {
   constructor({ baseUrl, token, fetchImpl, timeoutMs } = {}) {
@@ -75,7 +75,7 @@ export class BackendClient {
 
   // ------------------------------------------------------------------- intel
   intelText(uid, data) {
-    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/intel/text`, data, { timeoutMs: 20000 });
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/intel/text`, data, { timeoutMs: 30000 });
   }
   intel(uid, options = {}) {
     const query = options.includeStale ? "?stale=1" : "";
@@ -90,7 +90,7 @@ export class BackendClient {
 
   // -------------------------------------------------------- briefing and chat
   briefing(uid, level = "medium") {
-    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/briefing?level=${encodeURIComponent(level)}`);
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/briefing?level=${encodeURIComponent(level)}`, undefined, { timeoutMs: 30000 });
   }
   chat(uid, question, options = {}) {
     const body = { question };
@@ -128,13 +128,41 @@ export class BackendClient {
   liveStatus() { return this.request("GET", "/v1/liverecon/status"); }
 
   // ------------------------------------------- continuous cycle and clock
-  cycleReport(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/cycle`); }
-  clock(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/clock`); }
+  cycleReport(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/cycle`, undefined, { timeoutMs: 20000 }); }
+  clock(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/clock`, undefined, { timeoutMs: 20000 }); }
   setClock(uid, data) {
     return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/clock`, data ?? {});
   }
   diagnostics(uid) {
-    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/diagnostics`);
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/diagnostics`, undefined, { timeoutMs: 30000 });
+  }
+
+  // ------------------------------------------- Collect All Intelligence
+  collection(uid) {
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/collection`, undefined, { timeoutMs: 30000 });
+  }
+  missingIntelligence(uid) {
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/collection/missing`, undefined, { timeoutMs: 30000 });
+  }
+  startCollection(uid, options = {}) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/collection/start`,
+      { mode: options.mode === "quick" ? "quick" : "full" }, { timeoutMs: 30000 });
+  }
+  pauseCollection(uid) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/collection/pause`, {}, { timeoutMs: 30000 });
+  }
+  resumeCollection(uid) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/collection/resume`, {}, { timeoutMs: 30000 });
+  }
+  cancelCollection(uid) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/collection/cancel`, {}, { timeoutMs: 30000 });
+  }
+  analyzeCabinet(uid, options = {}) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/cabinet/analyze`,
+      options.kinds ? { kinds: options.kinds } : {}, { timeoutMs: 30000 });
+  }
+  cabinetAnalysis(uid) {
+    return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/cabinet/analysis`, undefined, { timeoutMs: 30000 });
   }
 
   // ------------------------------------------------------------------ events

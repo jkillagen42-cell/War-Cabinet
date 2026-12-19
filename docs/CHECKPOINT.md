@@ -17,6 +17,16 @@
 | Tests | `War Cabinet MobileTests/EngineTests.swift`, `windows/WarCabinet.Core.Tests/`, `web/tests/run.mjs` | Swift XCTest (compiled for the simulator), xUnit suite, Node web tests (1,737 checks) |
 | CI | `.github/workflows/build.yml` (iPhone IPA), `windows.yml` (Windows companion), `web.yml` (web tests), `pages.yml` (verify + GitHub Pages deploy), `desktop.yml` (verify + Windows desktop package and release) | |
 
+## Gameplay observation, collection and desktop update (2026-12-19 — working tree)
+
+- **Collect All Intelligence:** Command has five primary controls (Collect All Intelligence, Quick Update, Start/Pause Live Monitoring, Deep Cabinet Analysis, Missing Intelligence), a 15-group persisted checklist with progress/current operation/missing information/rough estimate, pause/resume/cancel, recovery, completion notification and automatic deep Cabinet analysis. The backend never clicks, types or reads game memory.
+- **Reliability:** SQLite WAL + busy timeout + online backup API; incremental geography sync and `sync=False` in hot snapshots/cycles/dossiers; cached automatic briefing; bounded deep analysis worker; capture title guard; measured capture/OCR/queue/store/API/DB/ministry timings; distinct duplicate, queue-replaced, capture-error and unreadable counters; top-strip day/speed OCR; unknown day no longer shown as Day 1.
+- **Desktop command centre:** at desktop width the web app has a persistent navigation sidebar, main workspace and command rail, a dedicated Strategic Map view, a dedicated Diagnostics view, and the compact mobile tab layout is preserved. Update Center can install verified pre-release development builds.
+- **Automatic backend management:** the Windows shell finds GitHub credentials without exposing them, downloads the newest compatible private backend release, verifies its SHA-256 checksum, installs under `%LOCALAPPDATA%\LocalWarCabinet\backend`, health-checks API compatibility and falls back to an earlier installed version. The private core repository publishes its runtime archive as `backend-v0.2.0`.
+- **Version:** web `1.2.0`; Python backend `0.2.0`. Private repositories only; public `war-cabinet-app` and its 1.0.1 release remain untouched.
+- **Automated checks:** Python `test_collection` 34/34, `test_api` 124/124, `test_cycle` 24/24, `test_adapter` 23/23, `test_workspace_api` 25/25, live non-Tk 129/129; web **1802 checks**; Windows desktop build result is recorded after CI runs.
+- **Still requires real Windows 11 testing:** automatic backend download/install/rollback, completion notification, new desktop layout, title guard and top-strip day OCR during real gameplay.
+
 ## Windows observation development build (2026-12-19, pushed and released as pre-release)
 
 - **Private development release:** `7b865c7` on `jkillagen42-cell/War-Cabinet`, tag [`v1.1.0-desktop-win11`](https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.1.0-desktop-win11) (pre-release). Assets: `WarCabinetDesktopSetup-1.1.0.exe` **37,653,297 bytes**, SHA-256 `1c7bcca259c76546c969ef37f2d3e9632bab56b7b4f8252159375b5882b4de3b`; `WarCabinet-1.1.0-desktop-portable-win-x64.zip` **50,978,119 bytes**, SHA-256 `2cf7568d60c434e92240b4b0258c73f900cd19787d1e525de929588a43804f71`; `SHA256SUMS.txt`. The public `war-cabinet-app` mirror and its 1.0.1 release are untouched and remain the rollback option.

@@ -12,7 +12,7 @@ const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
 const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
 
-let APP_VERSION = "1.1.0";
+let APP_VERSION = "1.2.0";
 let catalogue = new engine.UnitCatalogue();
 
 const TABS = [
@@ -22,6 +22,13 @@ const TABS = [
   { id: "intel", label: "Intel", glyph: "◉" },
   { id: "combat", label: "Combat", glyph: "⚔" },
   { id: "digest", label: "Digest", glyph: "▤" },
+];
+
+const NAV_ITEMS = [
+  ...TABS,
+  { id: "map", label: "Strategic Map", glyph: "◇" },
+  { id: "settings", label: "Settings", glyph: "⚙" },
+  { id: "diagnostics", label: "Diagnostics", glyph: "⌁" },
 ];
 
 const ui = {
@@ -55,7 +62,11 @@ const ui = {
     review: null, windows: [], lastSyncAt: null, wantLive: true, startingLive: false,
     busy: false, browser: "chrome", pasteOutcome: null, chatQuestion: "", chatReply: null,
     chatBusy: false, layout: null, campaignCount: 0, cycle: null, clock: null,
+    cycleAt: null,
     diagnostics: null, diagnosticsAt: null, diagnosticsBusy: false,
+    collection: null, collectionAt: null, collectionBusy: false, missing: null,
+    missingOpen: false, analysis: null, analysisAt: null, analysisBusy: false,
+    analysisApplied: null,
   },
   updates: { info: null, error: "", busy: false, installBusy: false, result: null },
   environment: { info: null, error: "", busy: false },
@@ -164,7 +175,7 @@ function newCampaign(name, doctrine) {
     id: engine.newId(),
     name: trimmed === "" ? "Untitled Round" : trimmed,
     nation: {
-      name: "Unnamed Nation", doctrine, dayOfGame: 1, victoryPoints: 0,
+      name: "Unnamed Nation", doctrine, dayOfGame: 0, victoryPoints: 0,
       provinceCount: 0, isPremium: false,
     },
     createdAt: now, updatedAt: now,
@@ -252,9 +263,28 @@ function renderShell() {
   picker.replaceChildren();
   if (store.campaigns.length > 0) {
     const select = selectFrom(
-      store.campaigns.map((campaign) => [campaign.id, `${campaign.name} · Day ${campaign.nation.dayOfGame}`]),
+      store.campaigns.map((campaign) => [campaign.id, `${campaign.name} · ${dayLabel(campaign)}`]),
       store.activeCampaignId,
-      (value) => { store.activeCampaignId = value; ui.orderDetailId = null; ui.dossierProvinceId = null; ui.dossierArmyId = null; persistAndRender(); },
+      (value) => {
+        store.activeCampaignId = value;
+        ui.orderDetailId = null;
+        ui.dossierProvinceId = null;
+        ui.dossierArmyId = null;
+        ui.backend.missingOpen = false;
+        ui.backend.collection = null;
+        ui.backend.missing = null;
+        ui.backend.analysis = null;
+        ui.backend.analysisApplied = null;
+        ui.backend.cycle = null;
+        ui.backend.clock = null;
+        ui.backend.cycleAt = null;
+        persistAndRender();
+        if (isBackendConnected()) {
+          refreshCollection(false).then(() => quietRender()).catch(() => {});
+          refreshContinuousCycle().catch(() => {});
+          refreshDeepAnalysis(false).catch(() => {});
+        }
+      },
       { "aria-label": "Active round" },
     );
     picker.append(select);
@@ -269,10 +299,35 @@ function renderShell() {
     ? `Backend: connected (${ui.backend.health?.version || "?"}, ${ui.backend.health?.ruleset?.id || "rules"})`
     : (ui.backend.status === "error" ? `Backend: error — ${ui.backend.error}` : "Backend: Offline preview");
   actions.append(
-    h("button", { class: "icon-button", title: backendTitle, "aria-label": "Backend status", onclick: () => go("intel") }, connected ? (ui.backend.error ? "!" : "PY") : "OFF"),
+    h("button", { class: "icon-button", title: backendTitle, "aria-label": "Backend status", onclick: () => go("diagnostics") }, connected ? (ui.backend.error ? "!" : "PY") : "OFF"),
     h("button", { class: "icon-button", title: "Digest", "aria-label": "Campaign digest", onclick: () => go("digest") }, "▤"),
     h("button", { class: "icon-button", title: "Settings", "aria-label": "Settings", onclick: () => go("settings") }, "⚙"),
   );
+
+  const sidebar = document.getElementById("sidebar");
+  if (sidebar) {
+    sidebar.replaceChildren();
+    sidebar.append(
+      h("div", { class: "sidebar-brand" },
+        h("div", { class: "wordmark", text: "WAR CABINET" }),
+        h("div", { class: "tiny", text: "Command centre" })),
+    );
+    const pending = activeOrders().filter((order) => order.status === "Pending").length;
+    const collectionState = ui.backend.collection?.state;
+    for (const item of NAV_ITEMS) {
+      const badge = item.id === "orders" && pending > 0 ? String(pending)
+        : item.id === "command" && ["collecting", "paused"].includes(collectionState)
+          ? `${ui.backend.collection?.progress?.percent ?? 0}%` : null;
+      sidebar.append(h("button", {
+        class: `nav-item ${ui.tab === item.id ? "active" : ""}`,
+        "aria-current": ui.tab === item.id ? "page" : null,
+        onclick: () => go(item.id),
+      }, h("span", { class: "nav-glyph", text: item.glyph }),
+        h("span", { class: "nav-label", text: item.label }),
+        badge ? h("span", { class: "nav-badge", text: badge }) : null));
+    }
+    sidebar.append(h("div", { class: "sidebar-foot tiny", text: `War Cabinet ${APP_VERSION}` }));
+  }
 
   const tabbar = document.getElementById("tabbar");
   tabbar.replaceChildren();
@@ -290,8 +345,11 @@ function go(tab) {
   ui.tab = tab;
   if (tab !== "orders") ui.orderDetailId = null;
   if (tab !== "intel") { ui.dossierProvinceId = null; ui.dossierArmyId = null; }
+  if (tab === "command" && isBackendConnected()) refreshCollection(false).catch(() => {});
   render();
   window.scrollTo(0, 0);
+  const view = document.getElementById("view");
+  if (view) view.scrollTop = 0;
 }
 
 function render() {
@@ -300,14 +358,18 @@ function render() {
   view.replaceChildren();
   if (!store.campaigns.length) {
     view.append(onboardingView());
+    renderRail(null);
     return;
   }
   if (!activeCampaign()) store.activeCampaignId = store.campaigns[0].id;
+  const campaign = activeCampaign();
   const renderers = {
     command: commandView, cabinet: cabinetView, orders: ordersView,
     intel: intelView, combat: combatView, digest: digestView, settings: settingsView,
+    map: mapView, diagnostics: diagnosticsView,
   };
   view.append((renderers[ui.tab] ?? commandView)());
+  renderRail(campaign);
 }
 
 // MARK: - Onboarding and new rounds
@@ -345,6 +407,122 @@ function newRoundForm() {
 
 // MARK: - Command
 
+function collectionStateLabel(state) {
+  if (state === "collecting") return "Collecting — open the next panel shown";
+  if (state === "paused") return "Paused";
+  if (state === "complete") return "Complete — Cabinet analysis is convening";
+  if (state === "cancelled") return "Cancelled — progress kept";
+  return "Ready — no session yet";
+}
+
+function collectionRequirementStatus(status) {
+  if (status === "current") return "sound";
+  if (status === "partial" || status === "stale") return "caution";
+  return "unknown";
+}
+
+function liveControlLabel(live) {
+  if (live?.running) return live.state === "paused" ? "Resume Live Monitoring" : "Pause Live Monitoring";
+  return "Start Live Monitoring";
+}
+
+function toggleLiveMonitoring() {
+  const live = ui.backend.live || {};
+  if (live.running) backendLive(live.state === "paused" ? "resume" : "pause");
+  else backendLive("start");
+}
+
+function collectionControlPanel(campaign) {
+  const data = ui.backend.collection;
+  const progress = data?.progress || { completed: 0, total: 15, percent: 0, remaining: 15 };
+  const state = data?.state || "idle";
+  const live = ui.backend.live || {};
+  const analysis = ui.backend.analysis || {};
+  const busy = ui.backend.collectionBusy;
+  const active = state === "collecting" || state === "paused";
+  const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  const current = data?.current || data?.next;
+  const analysisBusy = ui.backend.analysisBusy || analysis.state === "running" || analysis.state === "queued";
+  const analysisLabel = analysisBusy ? (analysis.state === "queued" ? "Deep Analysis queued…" : "Deep Analysis running…") : "Deep Cabinet Analysis";
+  const children = [
+    h("div", { class: "small secondary", text: "Guided, passive collection: you open each panel, LiveRecon reads what is visible, and the checklist moves forward by itself. It never clicks, scrolls or reads game memory." }),
+    h("button", {
+      class: "primary collection-primary", disabled: busy,
+      onclick: () => backendCollectionStart("full"),
+    }, busy ? "Starting…" : "Collect All Intelligence"),
+    h("div", { class: "row-buttons collection-actions" },
+      h("button", { class: "brass", disabled: busy, onclick: () => backendCollectionStart("quick") }, "Quick Update"),
+      h("button", { class: live.running && live.state !== "paused" ? "quiet" : "green", disabled: busy, onclick: toggleLiveMonitoring }, liveControlLabel(live)),
+      h("button", { class: "quiet", disabled: analysisBusy, onclick: backendDeepAnalysis }, analysisLabel),
+      h("button", { class: "quiet", onclick: showMissingIntelligence }, `Missing Intelligence${data?.missingCount ? ` (${data.missingCount})` : ""}`)),
+  ];
+  if (ui.backend.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.backend.error }));
+  if (data?.warning) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: data.warning }));
+  if (analysis.state === "error" && analysis.error) children.push(h("div", { class: "small", style: "color:var(--signal-red)", text: `Deep analysis: ${analysis.error}` }));
+  children.push(divider());
+  children.push(h("div", { class: "row collection-progress-head" },
+    h("div", { class: "grow" },
+      h("div", { class: "overline", text: "Collection progress" }),
+      h("div", { class: "title", text: collectionStateLabel(state) }),
+      h("div", { class: "small secondary", text: current
+        ? `Current operation: open ${current.panel} — ${current.title}.`
+        : data?.guidance || "No operation is running. Collect All Intelligence builds the checklist and guides you through it." })),
+    h("div", { class: "collection-percent", text: `${percent}%` })));
+  children.push(h("div", { class: "bar-track" }, h("div", { class: `bar-fill ${state === "complete" ? "sound" : "caution"}`, style: `width:${percent}%` })));
+  children.push(h("div", { class: "row small collection-stats" },
+    h("div", { class: "grow", text: `${progress.completed} of ${progress.total} requirements current` }),
+    h("div", { class: "tiny", text: `${data?.missingCount ?? 0} missing · ${data?.estimatedLabel || "ready now"}` })));
+  children.push(h("div", { class: "tiny", text: data?.estimateNote || "The estimate is rough; each panel takes as long as it takes you to open it." }));
+  if (active) {
+    children.push(h("div", { class: "row-buttons" },
+      state === "collecting"
+        ? h("button", { class: "quiet", disabled: busy, onclick: () => backendCollectionAction("pause") }, "Pause collection")
+        : h("button", { class: "green", disabled: busy, onclick: () => backendCollectionAction("resume") }, "Resume collection"),
+      h("button", { class: "danger", disabled: busy, onclick: () => backendCollectionAction("cancel") }, "Cancel collection")));
+  }
+  const requirements = data?.requirements || [];
+  if (requirements.length) {
+    children.push(h("details", { class: "checklist-details", open: true },
+      h("summary", {}, `Progress checklist · ${progress.completed}/${progress.total} current`),
+      h("div", { class: "collection-checklist" }, ...requirements.map((item) => {
+        const status = item.status || "missing";
+        const icon = status === "current" ? "✓" : status === "partial" ? "◐" : status === "stale" ? "!" : "○";
+        return h("div", { class: `check-row ${status}` },
+          h("div", { class: "check-icon", text: icon }),
+          h("div", { class: "grow" },
+            h("div", { class: "check-title", text: item.title }),
+            h("div", { class: "tiny", text: `${item.panel} · ${item.summary}` }),
+            item.complete ? null : h("div", { class: "tiny check-missing", text: `Next: ${item.guidance}` })));
+      }))));
+  }
+  return panel("Collect All Intelligence", "Guided campaign collection", {
+    status: state === "complete" ? "sound" : state === "collecting" ? "caution" : "unknown",
+  }, ...children);
+}
+
+function missingIntelligencePanel(campaign) {
+  const data = ui.backend.missing || ui.backend.collection;
+  const missing = (data?.missing || []).filter((item) => !item.complete);
+  const node = panel("Missing Intelligence", `${missing.length} requirement${missing.length === 1 ? "" : "s"} outstanding`, {
+    status: missing.length ? "caution" : "sound",
+  },
+    h("div", { class: "small secondary", text: "Only the groups that are missing, stale or partial are listed. Open the panel shown for the first item; Quick Update tracks just these gaps." }),
+    missing.length === 0
+      ? h("div", { class: "small", style: "color:var(--signal-green)", text: "Every intelligence group is current." })
+      : h("div", { class: "missing-list" }, ...missing.slice(0, 10).map((item, index) => h("div", { class: "missing-row" },
+        h("div", { class: "mono small", style: "color:var(--brass);width:18px", text: String(index + 1) }),
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: item.title }),
+          h("div", { class: "tiny", text: `${item.panel} · ${item.status}` }),
+          h("div", { class: "small secondary", text: item.guidance }),
+          item.missing?.length ? h("div", { class: "tiny check-missing", text: `Missing: ${item.missing.join(", ")}` }) : null)))),
+    h("div", { class: "row-buttons" },
+      h("button", { class: "brass", disabled: ui.backend.collectionBusy, onclick: () => backendCollectionStart("quick") }, "Collect these gaps"),
+      h("button", { class: "quiet", onclick: () => { ui.backend.missingOpen = false; render(); } }, "Hide")));
+  node.id = "collection-missing";
+  return node;
+}
+
 function commandView() {
   const campaign = activeCampaign();
   const orders = activeOrders();
@@ -357,6 +535,13 @@ function commandView() {
   const critical = provinces.filter((province) => typeof province.morale === "number" && province.morale < engine.StrategyRules.criticalMorale);
 
   const fragment = document.createDocumentFragment();
+
+  if (isBackendConnected()) {
+    fragment.append(collectionControlPanel(campaign));
+    if (ui.backend.missingOpen) {
+      fragment.append(missingIntelligencePanel(campaign));
+    }
+  }
 
   const day = campaignDay(campaign);
   fragment.append(panel("National Status", day === null ? "Campaign" : `Day ${day}`, {
@@ -1585,7 +1770,7 @@ function digestView() {
 
   const collection = digest.lastCollection ? `Last collection ${relativeTime(digest.lastCollection)}` : "No collection on file";
   const briefingLine = digest.lastBriefing ? `last briefing ${relativeTime(digest.lastBriefing)}` : "no briefing yet";
-  fragment.append(panel(campaign.name, `Day ${campaign.nation.dayOfGame}`, {},
+  fragment.append(panel(campaign.name, dayLabel(campaign), {},
     h("div", { class: "figures" },
       figure("Approved", digest.approved, null, digest.approved > 0 ? "sound" : null),
       figure("Rejected", digest.rejected, null, digest.rejected > 0 ? "caution" : null),
@@ -1638,6 +1823,66 @@ function digestView() {
     briefing ? briefing.priorities.slice(0, 3).map((line, index) => h("div", { class: "row" },
       h("span", { class: "mono small", style: "color:var(--brass);width:12px", text: String(index + 1) }),
       h("div", { class: "grow small", text: line }))) : null));
+  return fragment;
+}
+
+// MARK: - Dedicated strategic map and diagnostics views
+
+function mapView() {
+  const campaign = activeCampaign();
+  const fragment = document.createDocumentFragment();
+  const provinces = campaign?.provinces || [];
+  const owned = provinces.filter((province) => province.isOwned);
+  const hostile = provinces.filter((province) => !province.isOwned && typeof province.morale === "number" && province.morale < 50);
+  const unknown = provinces.filter((province) => province.provenance === "estimated" || !province.observedAt);
+  fragment.append(panel("Strategic Map", "Observed geography only", {
+    status: provinces.length ? "sound" : "unknown",
+  },
+    h("div", { class: "small secondary", text: "A dedicated workspace for the provinces in campaign memory. Raw screenshot positions are never treated as world coordinates, and no unobserved position is drawn." }),
+    h("div", { class: "figures" },
+      figure("Observed", provinces.length, "provinces"),
+      figure("Owned", owned.length, "held"),
+      figure("Hostile", hostile.length, "marked", hostile.length ? "caution" : null),
+      figure("Unknown", unknown.length, "provenance", unknown.length ? "unknown" : null)),
+    h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: () => go("intel") }, "Open intelligence"),
+      h("button", { class: "quiet", disabled: !isBackendConnected(), onclick: () => backendCollectionStart("full") }, "Collect geography"),
+      h("button", { class: "quiet", onclick: () => { ui.backend.missingOpen = true; render(); } }, "Missing intelligence"))));
+  if (provinces.length === 0) {
+    fragment.append(emptyState("◇", "No geography observed yet",
+      "Open the Strategic Map in Call of War with several province labels visible and start Collect All Intelligence. Relative positions are learned only from labels seen together."));
+    return fragment;
+  }
+  const board = h("div", { class: "strategic-board" });
+  const ordered = [...provinces].sort((a, b) => {
+    const left = `${a.isOwned ? "0" : "1"}${a.territory || a.provenance || ""}${a.name || ""}`;
+    const right = `${b.isOwned ? "0" : "1"}${b.territory || b.provenance || ""}${b.name || ""}`;
+    return left.localeCompare(right);
+  });
+  for (const province of ordered) {
+    const territory = province.isOwned ? "owned" : (province.side || province.provenance || "unknown");
+    board.append(h("div", { class: `map-province ${province.isOwned ? "owned" : "other"}` },
+      h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title", text: province.name || "Unknown province" }),
+          h("div", { class: "tiny", text: `${province.owner || "owner not observed"} · ${province.terrain || "terrain unknown"}` })),
+        provenanceBadge(province.provenance)),
+      h("div", { class: "row" },
+        h("div", { class: "grow small", text: province.isOwned ? "Held" : (territory === "hostile" ? "Hostile" : "Not marked as held") }),
+        h("div", { class: "tiny", text: typeof province.morale === "number" ? `Morale ${Math.trunc(province.morale)}%` : "Morale unknown" })),
+      h("div", { class: "tiny", text: province.produces ? `Produces ${province.produces}` : "Production not observed" }),
+      province.observedAt ? h("div", { class: "tiny", text: `Observed ${relativeTime(province.observedAt)}` }) : null));
+  }
+  fragment.append(panel("Province board", `${provinces.length} observed`, {},
+    h("div", { class: "tiny", text: "Province cards are grouped by ownership and provenance, not invented map coordinates." }),
+    board));
+  return fragment;
+}
+
+function diagnosticsView() {
+  const fragment = document.createDocumentFragment();
+  fragment.append(diagnosticsPanel());
+  fragment.append(backendPanel());
   return fragment;
 }
 
@@ -1869,17 +2114,172 @@ async function refreshContinuousCycle() {
     ]);
     ui.backend.cycle = cycleResult?.cycle ?? null;
     ui.backend.clock = clock ?? null;
+    ui.backend.cycleAt = Date.now();
     if (cycleResult?.cycle?.clock) ui.backend.clock = { ...(ui.backend.clock || {}), ...cycleResult.cycle.clock };
   } catch (error) {
     ui.backend.error = backendErrorMessage(error);
   }
 }
 
-/** The in-game day follows the campaign clock, then the nation record. */
+/** Refreshes the guided collection checklist; returns true when it changed. */
+async function refreshCollection(renderNow = true) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return false;
+  const before = JSON.stringify(ui.backend.collection);
+  try {
+    const data = await client.collection(campaign.id);
+    ui.backend.collection = data ?? null;
+    ui.backend.collectionAt = Date.now();
+    if (ui.backend.collection?.state === "complete") ui.backend.missingOpen = false;
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  const changed = before !== JSON.stringify(ui.backend.collection);
+  if (renderNow) render();
+  return changed;
+}
+
+async function showMissingIntelligence() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) { toast("Connect the Python backend first."); return; }
+  ui.backend.missingOpen = true;
+  try {
+    ui.backend.missing = await client.missingIntelligence(campaign.id);
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  await refreshCollection(false);
+  render();
+  const node = document.getElementById("collection-missing");
+  if (node?.scrollIntoView) node.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function notifyDesktop(title, message) {
+  if (native.hasNativeHost && typeof native.notify === "function") {
+    native.notify(title, message).catch(() => {});
+  }
+}
+
+async function backendCollectionStart(mode) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) { toast("Connect the Python backend first."); return; }
+  if (ui.backend.collectionBusy) return;
+  ui.backend.collectionBusy = true;
+  render();
+  try {
+    const result = await client.startCollection(campaign.id, { mode: mode === "quick" ? "quick" : "full" });
+    ui.backend.collection = result ?? null;
+    ui.backend.collectionAt = Date.now();
+    ui.backend.missing = null;
+    if (result?.warning) toast(result.warning);
+    else toast(mode === "quick"
+      ? "Quick Update started — open the next panel shown."
+      : "Collect All Intelligence started — open the next panel shown.");
+    refreshContinuousCycle().catch(() => {});
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+    toast(ui.backend.error);
+  } finally {
+    ui.backend.collectionBusy = false;
+    render();
+  }
+}
+
+async function backendCollectionAction(action) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  if (ui.backend.collectionBusy) return;
+  ui.backend.collectionBusy = true;
+  render();
+  try {
+    const method = action === "pause" ? "pauseCollection"
+      : action === "resume" ? "resumeCollection" : "cancelCollection";
+    const result = await client[method](campaign.id);
+    ui.backend.collection = result ?? null;
+    ui.backend.collectionAt = Date.now();
+    ui.backend.missing = null;
+    if (result?.warning) toast(result.warning);
+    else if (action === "pause") toast("Collection paused. Progress is kept.");
+    else if (action === "resume") toast("Collection resumed — open the next panel shown.");
+    else toast("Collection cancelled. Campaign memory is kept.");
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+    toast(ui.backend.error);
+  } finally {
+    ui.backend.collectionBusy = false;
+    render();
+  }
+}
+
+async function backendDeepAnalysis() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) { toast("Connect the Python backend first."); return; }
+  if (ui.backend.analysisBusy) return;
+  ui.backend.analysisBusy = true;
+  render();
+  try {
+    const result = await client.analyzeCabinet(campaign.id);
+    ui.backend.analysis = result?.analysis ?? null;
+    ui.backend.analysisAt = Date.now();
+    toast("Deep Cabinet Analysis queued. Live monitoring keeps running.");
+    setTimeout(() => { refreshDeepAnalysis(false).catch(() => {}); }, 1400);
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+    toast(ui.backend.error);
+  } finally {
+    ui.backend.analysisBusy = false;
+    render();
+  }
+}
+
+async function refreshDeepAnalysis(renderNow = true) {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return false;
+  const before = JSON.stringify(ui.backend.analysis);
+  try {
+    const result = await client.cabinetAnalysis(campaign.id);
+    ui.backend.analysis = result?.analysis ?? null;
+    ui.backend.analysisAt = Date.now();
+    const analysis = ui.backend.analysis;
+    ui.backend.analysisBusy = ["queued", "running"].includes(analysis?.state || "");
+    if (analysis?.state === "done") {
+      const key = `${analysis.startedAt || ""}:${analysis.finishedAt || ""}`;
+      if (ui.backend.analysisApplied !== key) {
+        ui.backend.analysisApplied = key;
+        await refreshBackendBriefing("detailed", true);
+        toast(`Deep Cabinet Analysis finished: ${analysis.findings ?? 0} finding(s), ${analysis.priorities ?? 0} priorit${analysis.priorities === 1 ? "y" : "ies"}.`);
+      }
+    } else if (analysis?.state === "error" && analysis.error) {
+      toast(`Deep Cabinet Analysis: ${analysis.error}`);
+    }
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+  const changed = before !== JSON.stringify(ui.backend.analysis);
+  if (renderNow) render();
+  return changed;
+}
+
+/** The in-game day follows the observed clock. Unknown stays unknown, never Day 1. */
 function campaignDay(campaign) {
   const clockDay = ui.backend.clock?.gameDay;
-  if (typeof clockDay === "number") return clockDay;
-  return campaign?.nation?.dayOfGame ?? null;
+  if (typeof clockDay === "number" && clockDay > 0) return clockDay;
+  const backendDay = campaign?.clock?.gameDay;
+  if (typeof backendDay === "number" && backendDay > 0) return backendDay;
+  if (isBackendConnected()) return null;
+  const localDay = campaign?.nation?.dayOfGame;
+  return typeof localDay === "number" && localDay > 0 ? localDay : null;
+}
+
+function dayLabel(campaign) {
+  const day = campaignDay(campaign);
+  return day === null ? "Day —" : `Day ${day}`;
 }
 
 function campaignSpeedLabel() {
@@ -1944,6 +2344,17 @@ function applyBackendConnection(connection) {
   ui.backend.windows = [];
   ui.backend.layout = null;
   ui.backend.campaignCount = 0;
+  ui.backend.cycle = null;
+  ui.backend.clock = null;
+  ui.backend.diagnostics = null;
+  ui.backend.diagnosticsAt = null;
+  ui.backend.collection = null;
+  ui.backend.collectionAt = null;
+  ui.backend.missing = null;
+  ui.backend.missingOpen = false;
+  ui.backend.analysis = null;
+  ui.backend.analysisAt = null;
+  ui.backend.analysisApplied = null;
   startBackendPolling();
   toast(`Python backend connected${connection.health?.version ? ` (v${connection.health.version})` : ""}.`);
   render();
@@ -1951,6 +2362,8 @@ function applyBackendConnection(connection) {
     ensureBackendLive();
     refreshContinuousCycle().catch(() => {});
     refreshDiagnostics(false).catch(() => {});
+    refreshCollection(false).then(() => quietRender()).catch(() => {});
+    refreshDeepAnalysis(false).catch(() => {});
   }).catch((error) => {
     ui.backend.error = backendErrorMessage(error);
     render();
@@ -1995,8 +2408,21 @@ function disconnectBackend() {
   ui.backend.chatReply = null;
   ui.backend.layout = null;
   ui.backend.campaignCount = 0;
+  ui.backend.cycle = null;
+  ui.backend.clock = null;
+  ui.backend.diagnostics = null;
+  ui.backend.diagnosticsAt = null;
+  ui.backend.collection = null;
+  ui.backend.collectionAt = null;
+  ui.backend.missing = null;
+  ui.backend.missingOpen = false;
+  ui.backend.analysis = null;
+  ui.backend.analysisAt = null;
+  ui.backend.analysisApplied = null;
   ui.backend.wantLive = true;
   ui.backend.busy = false;
+  ui.backend.collectionBusy = false;
+  ui.backend.analysisBusy = false;
   render();
   toast("Backend disconnected. Offline preview is in use.");
 }
@@ -2097,7 +2523,7 @@ async function refreshBackendIntel() {
   render();
 }
 
-async function refreshBackendBriefing(level = "medium") {
+async function refreshBackendBriefing(level = "medium", silent = false) {
   const client = ui.backend.client;
   const campaign = activeCampaign();
   if (!client || !campaign) return;
@@ -2107,9 +2533,9 @@ async function refreshBackendBriefing(level = "medium") {
     campaign.updatedAt = new Date().toISOString();
     saveStore();
     render();
-    toast(`Python briefing: ${(briefing.findings || []).length} finding(s), ${(briefing.conflicts || []).length} conflict(s). Advisory only.`);
+    if (!silent) toast(`Python briefing: ${(briefing.findings || []).length} finding(s), ${(briefing.conflicts || []).length} conflict(s). Advisory only.`);
   } catch (error) {
-    toast(backendErrorMessage(error));
+    if (!silent) toast(backendErrorMessage(error));
   }
 }
 
@@ -2165,6 +2591,8 @@ async function pollBackend() {
     } catch (error) {
       ui.backend.error = backendErrorMessage(error);
     }
+    let collectionComplete = false;
+    let cabinetEvent = false;
     if (changes) {
       const revision = Number(changes.revision) || 0;
       const fresh = revision > ui.backend.eventsSince;
@@ -2175,6 +2603,8 @@ async function pollBackend() {
         changed = true;
       }
       const kinds = (changes.events || []).map((event) => String(event.kind || ""));
+      collectionComplete = fresh && kinds.includes("collection_complete");
+      cabinetEvent = fresh && kinds.includes("cabinet_analysis");
       const needsSync = kinds.some((kind) => kind.startsWith("intel") || kind.startsWith("liverecon")
         || kind === "orders" || kind === "import" || kind === "economy_text" || kind === "conflict_resolved");
       if (fresh && needsSync && uid) {
@@ -2184,6 +2614,18 @@ async function pollBackend() {
         } catch (error) {
           ui.backend.error = backendErrorMessage(error);
         }
+      }
+      if (collectionComplete) {
+        await refreshCollection(false);
+        changed = true;
+        toast("Collection complete — the Cabinet is convening for deep analysis.");
+        notifyDesktop("Collection complete", "All requested intelligence is current. The Cabinet is convening for a deep analysis.");
+      } else if (cabinetEvent) {
+        await refreshDeepAnalysis(false);
+        changed = true;
+      }
+      if (cabinetEvent && ["queued", "running"].includes(ui.backend.analysis?.state || "")) {
+        ui.backend.analysisBusy = true;
       }
       if (fresh) changed = true;
     }
@@ -2212,10 +2654,20 @@ async function pollBackend() {
     } catch (error) {
       ui.backend.error = backendErrorMessage(error);
     }
-    if (changed) quietRender();
-    refreshContinuousCycle().catch(() => {});
     const nowMs = Date.now();
-    if (!ui.backend.diagnosticsAt || nowMs - ui.backend.diagnosticsAt > 5000) {
+    const collectionActive = ["collecting", "paused"].includes(ui.backend.collection?.state || "");
+    if (ui.backend.campaignCount > 0 && (collectionActive || !ui.backend.collectionAt
+        || nowMs - ui.backend.collectionAt > 8000)) {
+      if (await refreshCollection(false)) changed = true;
+    }
+    if (ui.backend.analysis && ["queued", "running"].includes(ui.backend.analysis.state || "")) {
+      if (await refreshDeepAnalysis(false)) changed = true;
+    }
+    if (changed) quietRender();
+    if (!ui.backend.cycleAt || nowMs - ui.backend.cycleAt > 5000) {
+      refreshContinuousCycle().catch(() => {});
+    }
+    if (!ui.backend.diagnosticsAt || nowMs - ui.backend.diagnosticsAt > 10000) {
       refreshDiagnostics(false).catch(() => {});
     }
   } finally {
@@ -2455,18 +2907,17 @@ function backendPanel() {
     children.push(h("div", { class: "overline", text: "LiveRecon (continuous passive collection)" }));
     children.push(h("div", { class: "small", text: `State: ${String(live.state || (live.running ? "observing" : "off"))}${live.session ? ` · session ${live.session}` : ""}${live.campaign ? " · round attached" : ""}` }));
     children.push(h("div", { class: "figures" },
-      figure("Frames", live.frames_seen ?? 0, "seen"),
+      figure("Captured", live.frames_captured ?? live.captures ?? live.frames_seen ?? 0, "attempts"),
+      figure("Changed", live.frames_seen ?? 0, "frames"),
       figure("Analysed", live.analyzed ?? 0, "read"),
-      figure("Provisional", live.provisional ?? 0, null),
-      figure("Conflicts", live.conflicts ?? 0, null, (live.conflicts ?? 0) > 0 ? "caution" : null),
+      figure("Duplicates", live.duplicates ?? 0, "skipped"),
     ));
+    children.push(h("div", { class: "tiny", text: `Capture errors ${live.capture_errors ?? 0} · unreadable ${live.unreadable ?? 0} · queue replaced ${live.queue_replaced ?? live.dropped ?? 0} · inactive window ${live.inactive_window_skips ?? 0}` }));
     if (live.last_observation) children.push(h("div", { class: "tiny", text: String(live.last_observation).slice(0, 220) }));
     if (live.lastError) children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: String(live.lastError).slice(0, 220) }));
     children.push(h("div", { class: "row-buttons" },
-      h("button", { class: "green", onclick: () => backendLive("start") }, "Start LiveRecon"),
-      h("button", { class: "quiet", onclick: () => backendLive("pause") }, "Pause"),
-      h("button", { class: "quiet", onclick: () => backendLive("resume") }, "Resume"),
-      h("button", { class: "danger", onclick: () => backendLive("stop") }, "Stop"),
+      h("button", { class: live.running && live.state !== "paused" ? "quiet" : "green", onclick: toggleLiveMonitoring }, liveControlLabel(live)),
+      h("button", { class: "danger", onclick: () => backendLive("stop") }, "Stop Live Monitoring"),
     ));
     children.push(h("div", { class: "tiny", text: "Capture reads only the visible game window (client area). It never clicks, types or reads game memory, and AI vision stays off." }));
 
@@ -2628,16 +3079,31 @@ function diagnosticsPanel() {
   const dependencies = diag.dependencies || {};
   const errors = diag.errors || [];
 
+  const timings = diag.timings || {};
+  const ocrTimings = timings.ocr || capture.timings || {};
+  const apiTimings = timings.api || {};
+  const ministryTimings = timings.ministry || {};
+  const dbTimings = timings.database || database.operations || {};
   children.push(h("div", { class: "overline", text: "Game window and capture" }));
   children.push(h("div", { class: "small", text: windowInfo ? `${windowInfo.title} — ${windowInfo.process || ""} · ${capture.state || "attached"}` : "No Call of War window detected yet." }));
-  children.push(h("div", { class: "small secondary", text: `Capture: ${capture.method || "client area"} · LiveRecon: ${String(live.state || "off")}${live.session ? ` · session ${live.session}` : ""}` }));
+  children.push(h("div", { class: "small secondary", text: `Capture: ${capture.method || "client area"} · LiveRecon: ${String(live.state || "off")}${live.session ? ` · session ${live.session}` : ""}${capture.windowTitle ? ` · current title "${String(capture.windowTitle).slice(0, 80)}"` : ""}` }));
   children.push(h("div", { class: "figures" },
-    figure("Frames", capture.framesSeen ?? 0, "seen"),
+    figure("Captured", capture.captures ?? capture.framesSeen ?? 0, "attempts"),
+    figure("Changed", capture.changedFrames ?? capture.framesSeen ?? 0, "frames"),
     figure("Analysed", capture.analyzed ?? 0, "read"),
-    figure("Errors", capture.errors ?? 0, null, (capture.errors ?? 0) > 0 ? "caution" : null),
-    figure("Dropped", capture.dropped ?? 0, "old frames")));
+    figure("Rate", `${capture.captureRatePerMinute ?? 0}/m`, "capture")));
+  children.push(h("div", { class: "figures" },
+    figure("Duplicates", capture.duplicates ?? 0, "skipped"),
+    figure("Queue replaced", capture.queueReplaced ?? capture.dropped ?? 0, "newer frame"),
+    figure("Capture errors", capture.captureErrors ?? 0, null, (capture.captureErrors ?? 0) > 0 ? "caution" : null),
+    figure("Unreadable", capture.unreadable ?? 0, "screens", (capture.unreadable ?? 0) > 0 ? "caution" : null)));
+  children.push(h("div", { class: "tiny", text: `Reader errors ${capture.readerErrors ?? 0} · inactive-window skips ${capture.inactiveWindowSkips ?? 0}${capture.activeWindow === false ? " · current window is not Call of War" : ""}` }));
   children.push(h("div", { class: "tiny", text: capture.lastSuccess ? `${capture.lastSuccess}${capture.lastSuccessAt ? ` · ${relativeTime(capture.lastSuccessAt)}` : ""}` : "No successful capture yet." }));
   if (capture.lastObservation) children.push(h("div", { class: "tiny", text: String(capture.lastObservation).slice(0, 200) }));
+  children.push(h("div", { class: "overline", text: "Measured timings" }));
+  children.push(h("div", { class: "tiny", text: `OCR ${ocrTimings.ocrAverageMs != null ? `${Number(ocrTimings.ocrAverageMs).toFixed(0)} ms avg` : "no sample"} / ${ocrTimings.ocrMaxMs != null ? `${Number(ocrTimings.ocrMaxMs).toFixed(0)} ms max` : "—"} · Queue wait ${ocrTimings.queueWaitAverageMs != null ? `${Number(ocrTimings.queueWaitAverageMs).toFixed(0)} ms avg` : "no sample"} · Processing ${ocrTimings.processingAverageMs != null ? `${Number(ocrTimings.processingAverageMs).toFixed(0)} ms avg` : "no sample"}` }));
+  children.push(h("div", { class: "tiny", text: `Ministry analysis ${ministryTimings.lastMs != null ? `${Number(ministryTimings.lastMs).toFixed(0)} ms last` : "no completed pass"} · API ${apiTimings.averageMs != null ? `${Number(apiTimings.averageMs).toFixed(1)} ms avg / ${Number(apiTimings.maxMs).toFixed(1)} ms max` : "no sample"} · DB ${dbTimings.averageMs != null ? `${Number(dbTimings.averageMs).toFixed(1)} ms avg / ${Number(dbTimings.maxMs).toFixed(1)} ms max` : "no sample"} (${dbTimings.operations ?? 0} operations)` }));
+  if (timings.capture) children.push(h("div", { class: "tiny", text: `Capture side: ${timings.capture.duplicates ?? 0} duplicate(s), ${timings.capture.queueReplaced ?? 0} replaced, ${timings.capture.captureErrors ?? 0} capture error(s), ${timings.capture.unreadable ?? 0} unreadable, ${timings.capture.inactiveWindowSkips ?? 0} inactive-window skip(s).` }));
 
   children.push(divider());
   children.push(h("div", { class: "overline", text: "Recognition results" }));
@@ -2729,15 +3195,17 @@ function backendEnvironmentPanel() {
   }
   if (env) {
     children.push(h("div", { class: "small secondary", text: `Python: ${env.python?.found ? `${env.python.version || "found"} (${env.python.file || ""})` : "not found"} · pillow/pytesseract: ${env.packages?.ready ? "ready" : "missing"} · Tesseract OCR: ${env.tesseract?.found ? env.tesseract.path : "not found"}` }));
+    children.push(h("div", { class: "tiny", text: `Backend source: ${env.autoUpdateBackend === false ? "manual/installed fallback" : "automatic verified installation and update"}. ${env.backend?.core ? `Active folder: ${env.backend.core}` : ""}` }));
+    if (env.sourceNote || env.backend?.sourceNote) children.push(h("div", { class: "tiny", text: env.sourceNote || env.backend.sourceNote }));
     if (env.note) children.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: env.note }));
   } else {
-    children.push(h("div", { class: "small secondary", text: "The desktop shell can check and install Python, pillow, pytesseract and Tesseract OCR automatically before starting the backend." }));
+    children.push(h("div", { class: "small secondary", text: "The desktop shell checks and installs Python, pillow, pytesseract and Tesseract OCR automatically, and installs or updates the verified private backend runtime from its GitHub release without exposing the source publicly." }));
   }
   if (ui.environment.error) children.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: ui.environment.error }));
   children.push(h("div", { class: "row-buttons" },
     h("button", { class: "quiet", disabled: ui.environment.busy, onclick: () => checkEnvironment() }, "Check dependencies"),
     h("button", { class: "brass", disabled: ui.environment.busy, onclick: () => installEnvironment() }, ui.environment.busy ? "Installing…" : "Install / repair dependencies")));
-  children.push(h("div", { class: "tiny", text: "Uses winget for missing Python or Tesseract OCR and pip --user for pillow and pytesseract. Nothing is installed while the optional backend is not used." }));
+  children.push(h("div", { class: "tiny", text: "Uses winget for missing Python or Tesseract OCR, pip --user for pillow and pytesseract, and the private backend repository release for the backend source. A verified backend version is kept beside previous versions for recovery." }));
   return panel("Backend Dependencies", "Automatic setup", { status: env?.packages?.ready ? "sound" : "unknown" }, ...children);
 }
 
@@ -2788,11 +3256,11 @@ function updateCenterPanel() {
   if (native.hasNativeHost) {
     children.push(h("div", { class: "row-buttons" },
       h("button", { class: "brass", disabled: ui.updates.busy || ui.updates.installBusy, onclick: () => checkForUpdates() }, ui.updates.busy ? "Checking…" : "Check for updates"),
-      info?.ok && info.available && info.checksum && !info.prerelease
+      info?.ok && info.available && info.checksum
         ? h("button", { class: "green", disabled: ui.updates.installBusy || ui.updates.busy, onclick: () => installUpdate() }, ui.updates.installBusy ? "Downloading and verifying…" : "Install verified update")
         : null,
       info?.ok && info.releaseUrl ? h("button", { class: "quiet", onclick: () => window.open(info.releaseUrl, "_blank", "noopener") }, "Open release page") : null));
-    if (info?.ok && info.available && info.prerelease) children.push(h("div", { class: "tiny", text: "This is a pre-release build; install it from the release page if it is the development build you are testing." }));
+    if (info?.ok && info.available && info.prerelease) children.push(h("div", { class: "tiny", text: "This verified pre-release development build can be installed here without a manual reinstall. The public 1.0.1 and earlier desktop releases remain available for rollback." }));
   } else {
     children.push(h("div", { class: "row-buttons" },
       h("button", { onclick: () => window.open(RELEASES_URL, "_blank", "noopener") }, "Open releases")));
@@ -2832,6 +3300,83 @@ async function installUpdate() {
     ui.updates.installBusy = false;
     render();
   }
+}
+
+// MARK: - Desktop command rail
+
+function railCard(title, overline, ...children) {
+  return h("section", { class: "rail-card" },
+    h("div", { class: "overline", text: overline }),
+    h("h3", { text: title }),
+    ...children);
+}
+
+function renderRail(campaign) {
+  const rail = document.getElementById("rail");
+  if (!rail) return;
+  rail.replaceChildren();
+  if (!campaign) {
+    rail.append(railCard("No round selected", "Command rail",
+      h("div", { class: "small secondary", text: "Open or create a round to see live monitoring, collection progress and Chief of Staff recommendations." })));
+    return;
+  }
+  const live = ui.backend.live || {};
+  const collection = ui.backend.collection;
+  const progress = collection?.progress || { completed: 0, total: 15, percent: 0 };
+  const percent = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+  const briefing = campaign.briefing;
+  const analysis = ui.backend.analysis || {};
+  const diag = ui.backend.diagnostics || {};
+  const capture = diag.capture || {};
+  const timings = diag.timings || {};
+  const liveText = live.running
+    ? `${String(live.state || "observing")}${live.screen_label ? ` · ${live.screen_label}` : ""}`
+    : "Off";
+  rail.append(
+    h("div", { class: "rail-head" },
+      h("div", { class: "overline", text: "Command rail" }),
+      h("div", { class: "small secondary", text: campaign.name })),
+    railCard("Live Monitoring", liveText,
+      h("div", { class: "figures" },
+        figure("Captured", live.frames_captured ?? live.captures ?? live.frames_seen ?? 0, "attempts"),
+        figure("Analysed", live.analyzed ?? 0, "frames"),
+        figure("Queue", live.queue_depth ?? 0, "waiting")),
+      live.last_observation ? h("div", { class: "tiny", text: String(live.last_observation).slice(0, 160) }) : null,
+      live.lastError ? h("div", { class: "tiny", style: "color:var(--signal-amber)", text: String(live.lastError).slice(0, 180) }) : null,
+      h("div", { class: "row-buttons" },
+        h("button", { class: live.running && live.state !== "paused" ? "quiet" : "green", onclick: toggleLiveMonitoring }, liveControlLabel(live)),
+        h("button", { class: "quiet", onclick: () => go("diagnostics") }, "Diagnostics"))),
+    railCard("Collection", collection?.state ? collectionStateLabel(collection.state) : "Not collecting",
+      h("div", { class: "row" },
+        h("div", { class: "grow small", text: `${progress.completed}/${progress.total} requirements current` }),
+        h("div", { class: "collection-percent small", text: `${percent}%` })),
+      h("div", { class: "bar-track" }, h("div", { class: `bar-fill ${collection?.state === "complete" ? "sound" : "caution"}`, style: `width:${percent}%` })),
+      h("div", { class: "small secondary", text: collection?.current
+        ? `Next: ${collection.current.panel} — ${collection.current.title}.`
+        : (collection?.guidance || "Start Collect All Intelligence for a guided checklist.") }),
+      h("div", { class: "tiny", text: `${collection?.missingCount ?? 15} missing · ${collection?.estimatedLabel || "ready now"}` }),
+      h("div", { class: "row-buttons" },
+        h("button", { class: "brass", onclick: () => go("command") }, "Collection controls"),
+        h("button", { class: "quiet", onclick: showMissingIntelligence }, "Missing intelligence"))),
+    railCard("Chief of Staff", briefing?.nationalStatus ? `National status: ${briefing.nationalStatus}` : "No briefing yet",
+      briefing && briefing.priorities?.length
+        ? h("div", {}, ...briefing.priorities.slice(0, 3).map((line, index) => h("div", { class: "row" },
+          h("div", { class: "mono small", style: "color:var(--brass-dim);width:16px", text: `${index + 1}.` }),
+          h("div", { class: "grow small", text: line }))))
+        : h("div", { class: "small muted", text: "Convene the Cabinet or run Deep Cabinet Analysis for recommendations." }),
+      h("div", { class: "tiny", text: analysis.state && analysis.state !== "idle"
+        ? `Deep analysis: ${analysis.state}${analysis.durationMs != null ? ` · ${Math.round(analysis.durationMs)} ms` : ""}`
+        : "Event-driven analysis is on." }),
+      h("button", { class: "quiet", onclick: () => go("cabinet") }, "Open Cabinet")),
+    railCard("Diagnostics", diag.campaign ? `API ${timings.api?.averageMs != null ? `${timings.api.averageMs.toFixed(0)} ms avg` : "ready"}` : "Not connected",
+      h("div", { class: "figures" },
+        figure("Capture", `${capture.captureRatePerMinute ?? 0}/m`, "rate"),
+        figure("Duplicates", capture.duplicates ?? 0, "skipped"),
+        figure("Read", capture.lastReadSeconds != null ? `${Math.round(capture.lastReadSeconds * 1000)} ms` : "—", "OCR")),
+      h("div", { class: "tiny", text: `API ${timings.api?.averageMs != null ? `${timings.api.averageMs.toFixed(1)} ms avg / ${timings.api.maxMs.toFixed(1)} ms max` : "no sample"} · DB ${timings.database?.averageMs != null ? `${timings.database.averageMs.toFixed(1)} ms avg` : "no sample"}` }),
+      h("div", { class: "row-buttons" },
+        h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh"),
+        h("button", { class: "quiet", onclick: () => go("diagnostics") }, "Open diagnostics"))));
 }
 
 // MARK: - Start
