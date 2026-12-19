@@ -33,16 +33,28 @@
   dossier, and the WebView2 native-bridge message protocol.
 - **Web tests are the release gate:** `pages.yml` and `desktop.yml` both run the
   same tests before deploying or packaging; a failing test publishes nothing.
-- **PWA:** `pages.yml` verified and deployed `web/` to GitHub Pages on push to
-  `main`. Live URL: <https://jkillagen42-cell.github.io/war-cabinet-app/>.
+  `web.yml` additionally parse-checks each shipped web script with
+  `node --check`, so a syntax slip fails the push before it reaches the site.
+- **PWA:** `pages.yml` verified and deployed `web/` (version 1.0.1) to GitHub
+  Pages on push to `main`. Live URL:
+  <https://jkillagen42-cell.github.io/war-cabinet-app/>. The version bump moves
+  the service worker cache to `war-cabinet-1.0.1`, so a phone that cached the
+  earlier shell picks up the fixed one on the next launch. The live site was
+  tested in the in-app browser: opened a round, added province Bavaria (80%
+  morale), convened the cabinet (2 findings, 1 order), approved the order,
+  checked the digest's department accuracy row (Diplomacy 1/1, 100%), the
+  Cabinet tab and the combat simulator (10 vs 10 Aircraft Carrier L1, 400
+  iterations, seed 24557: 46% win, 47% loss, 6% draws), and confirmed the
+  campaign and order are in `localStorage`. The iPhone's Add to Home Screen
+  itself was not performed here.
 - **Windows desktop app:** `desktop.yml` verified, published the self-contained
   single-file `WarCabinetDesktop.exe`, assembled the portable zip, compiled the
   Inno Setup installer and published the release with SHA-256 checksums:
-  `WarCabinetDesktopSetup-1.0.0.exe` **37,660,912 bytes**, SHA-256
-  `b8d77edc8958d3e3e7b8aebd53fab2b63a25848d75401d6154de3234df69585b`;
-  `WarCabinet-1.0.0-desktop-portable-win-x64.zip` **50,938,733 bytes**,
-  SHA-256 `a69e5ebd13f15886cef7914f83ca296a81c2835b9c3678186433fbd7b2414ecf`.
-  Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.0-desktop-win11>.
+  `WarCabinetDesktopSetup-1.0.1.exe` **37,619,645 bytes**, SHA-256
+  `44cfd5ee599c45dbafef56412ada5e41966a8d86e5756a00623c420fa15e3f3e`;
+  `WarCabinet-1.0.1-desktop-portable-win-x64.zip` **50,939,814 bytes**,
+  SHA-256 `0966941ce6a0e43b177ffce3ae7304dd35b8d21967346397b73591b36dd092ba`.
+  Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.1-desktop-win11>.
   **The window and Windows OCR have not been executed on a Windows 11 machine
   here.**
 - **Swift iPhone app:** unchanged this session except for the order-outcome and
@@ -63,6 +75,12 @@
 3. **Web test assumption** — small xorshift seeds start with a first roll almost
    exactly at −0.2 (same generator as Swift), so the roll-variation test now
    compares the roll sequences between two seeds rather than rounded values.
+4. **Digest row syntax** — a stray `)` in the digest's department-accuracy row
+   (`web/app.js`) stopped the whole script from parsing in the deployed build:
+   the page showed only the header. The Node tests import the engine, not the
+   app script (it needs a DOM), so they passed. The browser test on the live
+   site found it; `node --check` on every web script now runs in CI, and the
+   app version moved to 1.0.1 so the service worker cache refreshes.
 
 ## Not yet verified
 

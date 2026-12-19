@@ -91,8 +91,19 @@ dossier, manual intelligence and pasted-text extraction all run in the browser.
   the simulator and comparison, classification and extraction, the advisors,
   the cabinet, ranking and outcomes, digest, dossier and the native bridge
   protocol.
-- The Pages workflow ran the tests and deployed `web/`; the live URL was opened
-  on the phone and exercised (see `docs/CHECKPOINT.md`).
+- The Pages workflow ran the tests and deployed `web/` (version 1.0.1); the
+  live URL was opened in the in-app browser on the phone and exercised:
+  opened a round, added a province (morale 80), convened the cabinet (two
+  findings, one order drafted), approved the order from the Order Centre,
+  confirmed the Digest's department-accuracy row (Diplomacy 1/1, 100%), ran
+  the combat simulator (10 Aircraft Carrier L1 against 10, 400 iterations,
+  seed 24557: 46% win, 47% loss, 6% draws), checked the Cabinet tab renders
+  and that the campaign and approved order are saved in `localStorage`. See
+  `docs/CHECKPOINT.md`.
+- The browser test on the first 1.0.0 deploy caught a syntax error in the
+  digest row that stopped the script parsing (header only, no onboarding). It
+  is fixed, `node --check` on every web script now runs in CI, and the version
+  moved to 1.0.1 so the service worker swaps its cached shell.
 
 ## Limits, stated plainly
 
