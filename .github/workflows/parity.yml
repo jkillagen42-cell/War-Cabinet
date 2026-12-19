@@ -1,0 +1,52 @@
+name: Regenerate and verify parity corpus
+
+# The Swift engine is the original implementation, so the golden parity corpus
+# is emitted on macOS by tools/verify/emit-parity.sh. If it changed, the corpus
+# is committed so the .NET parity tests compare against it on every push.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tools/verify/**"
+      - "shared/unit-catalogue.txt"
+      - "War Cabinet Mobile/Domain/**"
+      - "War Cabinet Mobile/Engine/**"
+      - "War Cabinet Mobile/Cabinet/**"
+      - "windows/WarCabinet.Core/**"
+      - "windows/WarCabinet.Core.Tests/**"
+
+permissions:
+  contents: write
+
+jobs:
+  parity:
+    name: Emit Swift corpus and verify C#
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Regenerate the parity corpus from the Swift engine
+        run: bash tools/verify/emit-parity.sh
+
+      - name: Verify the C# engine reproduces the corpus
+        run: dotnet test windows/WarCabinet.Core.Tests -c Release --logger "console;verbosity=normal"
+
+      - name: Commit the regenerated corpus when it changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet -- shared/parity-corpus.json; then
+            echo "Parity corpus is already up to date."
+            exit 0
+          fi
+          git add shared/parity-corpus.json
+          git commit -m "Regenerate the Swift parity corpus"
+          git push origin main
