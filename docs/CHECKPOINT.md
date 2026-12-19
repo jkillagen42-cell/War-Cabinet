@@ -24,8 +24,8 @@
 - **Desktop command centre:** at desktop width the web app has a persistent navigation sidebar, main workspace and command rail, a dedicated Strategic Map view, a dedicated Diagnostics view, and the compact mobile tab layout is preserved. Update Center can install verified pre-release development builds.
 - **Automatic backend management:** the Windows shell finds GitHub credentials without exposing them, downloads the newest compatible private backend release, verifies its SHA-256 checksum, installs under `%LOCALAPPDATA%\LocalWarCabinet\backend`, health-checks API compatibility and falls back to an earlier installed version. The private core repository publishes its runtime archive as `backend-v0.2.0`.
 - **Version:** web `1.2.0`; Python backend `0.2.0`. Private repositories only; public `war-cabinet-app` and its 1.0.1 release remain untouched.
-- **Automated checks:** Python `test_collection` 34/34, `test_api` 124/124, `test_cycle` 24/24, `test_adapter` 23/23, `test_workspace_api` 25/25, live non-Tk 129/129; web **1802 checks**; Windows desktop build result is recorded after CI runs.
-- **Still requires real Windows 11 testing:** automatic backend download/install/rollback, completion notification, new desktop layout, title guard and top-strip day OCR during real gameplay.
+- **Automated checks:** Python `test_collection` 34/34, `test_api` 124/124, `test_cycle` 24/24, `test_adapter` 23/23, `test_workspace_api` 25/25, live non-Tk 129/129; web **1802 checks**; private core workflow `Verify Python backend and publish runtime` passed and published `backend-v0.2.0`; private desktop workflow `Windows 11 host, installer and portable` passed for `v1.2.0-desktop-win11`. The two pre-existing Windows core parity jobs still fail only on missing `shared/parity-corpus.json` (70/75 tests pass).
+- **Still requires real Windows 11 testing:** automatic backend download/install/rollback, completion notification, new desktop layout, title guard and top-strip day OCR during real gameplay. iOS build result is recorded when the running job completes.
 
 ## Windows observation development build (2026-12-19, pushed and released as pre-release)
 
