@@ -1402,7 +1402,7 @@ function digestView() {
           h("span", { class: "name", text: entry.department }),
           h("span", { class: "count", text: `${entry.approved}/${entry.total}` }),
           h("span", { class: "pct", style: `color:var(--signal-${entry.status === "sound" ? "green" : entry.status === "caution" ? "amber" : "red"})`, text: `${Math.round(entry.accuracy * 100)}%` })),
-        h("div", { class: "bar-track", role: "presentation" }, h("div", { class: `bar-fill ${entry.status}`, style: `width:${Math.max(4, Math.round(entry.accuracy * 100))}%` })))) ),
+        h("div", { class: "bar-track", role: "presentation" }, h("div", { class: `bar-fill ${entry.status}`, style: `width:${Math.max(4, Math.round(entry.accuracy * 100))}%` }))))],
     digest.departments.length ? divider() : null,
     digest.departments.length ? h("div", { class: "tiny", text: "Accuracy is the share of a department's decided orders that were approved. Rejected and failed orders count against it; pending and expired ones count neither way." }) : null));
 

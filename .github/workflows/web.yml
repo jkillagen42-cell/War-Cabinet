@@ -26,3 +26,10 @@ jobs:
 
       - name: Run the web engine tests
         run: node web/tests/run.mjs
+
+      - name: Check the web app scripts parse
+        run: |
+          node --check web/app.js
+          node --check web/engine.js
+          node --check web/native.js
+          node --check web/sw.js
