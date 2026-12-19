@@ -55,6 +55,24 @@
   list, market and espionage panels; a figure is recorded only when it was
   legible, an unreadable figure is reported, and an unnamed panel is recorded
   as unextracted.
+- **The web app (PWA) has no screenshot OCR of its own — by design of the
+  browser.** Free alternatives: iOS Live Text (select the text in Photos, copy,
+  paste into Intel → Read Pasted Text), manual entry forms, and JSON import.
+  The Windows 11 desktop app adds Windows OCR for screenshot files. Live screen
+  capture (ReplayKit) and the share-sheet import remain native iPhone features.
+  Scheduled reminders would need a push or local backend and are not sent; the
+  digest shows when the last collection and briefing were made instead.
+- **The Windows 11 desktop app has not been run on a Windows 11 machine here.**
+  The WinForms + WebView2 host compiled, published, was packaged into the
+  installer and portable zip in CI, and the shared web tests passed; the window
+  itself and Windows OCR are untested on real hardware. The installer is
+  unsigned, so SmartScreen shows a notice on first run. Windows 11 includes the
+  WebView2 Runtime; if it has been removed the free bootstrapper is the fix.
+- **The existing WPF companion's CI workflow (`.github/workflows/windows.yml`)
+  expects the golden parity corpus**, which is generated locally by the Swift
+  emitter and is not committed; its CoreVerify step therefore reports a missing
+  corpus when the workflow runs on GitHub. That is a pre-existing gap, separate
+  from the web app's own verified tests.
 - **Live capture is built but has not been run on an iPhone.** The ReplayKit
   Broadcast Upload Extension compiles, downsamples each frame, runs Vision OCR
   inside the extension and writes compact records to the shared App Group, with

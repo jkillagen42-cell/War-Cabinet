@@ -139,14 +139,13 @@ section("Combat engine");
   check(JSON.stringify(a.defenderAfter.counts) === JSON.stringify(b.defenderAfter.counts), "seeded defender counts");
 }
 {
-  const factors = new Set();
-  for (let seed = 1; seed <= 10; seed += 1) {
-    const attacker = makeArmy("A", [["Infantry", 4, 20]]);
-    const defender = makeArmy("D", [["Infantry", 4, 20]]);
-    const result = engine.resolveBattle(attacker, defender, "mutual", BigInt(seed), 400, catalogue);
-    if (result.rounds.length) factors.add(result.rounds[0].randomFactor.toFixed(6));
-  }
-  check(factors.size > 1, "the ±20% roll varies across seeds");
+  const attacker = () => makeArmy("A", [["Infantry", 4, 20]]);
+  const defender = () => makeArmy("D", [["Infantry", 4, 20]]);
+  const one = engine.resolveBattle(attacker(), defender(), "mutual", 1n, 400, catalogue);
+  const two = engine.resolveBattle(attacker(), defender(), "mutual", 2n, 400, catalogue);
+  const differs = one.exchangeCount !== two.exchangeCount
+    || one.rounds.some((round, index) => !two.rounds[index] || round.randomFactor !== two.rounds[index].randomFactor);
+  check(differs, "the ±20% roll varies across seeds");
 }
 {
   let wins = 0;

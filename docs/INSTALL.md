@@ -1,7 +1,31 @@
 # Installation on an iPhone 11
 
-There is no Mac in this setup, so the app is built in the cloud and signed on
-the phone.
+There are two ways to install War Cabinet on the iPhone 11. **The web app (PWA)
+needs no Mac, no Apple ID signing, no SideStore and no FreeMilk** and is the
+simplest route; the native SwiftUI app below is still built and signed as
+before.
+
+## Simplest: install the web app (PWA)
+
+1. Open <https://jkillagen42-cell.github.io/war-cabinet-app/> in **Safari**.
+2. Tap **Share → Add to Home Screen → Add**.
+3. Launch **War Cabinet** from the Home Screen. It runs offline after the first
+   load; campaign data stays on the phone.
+
+No Apple Developer membership, subscription, paid API or FreeMilk hosting is
+needed. See [docs/PWA.md](PWA.md) for what the web app does, what stays on the
+device, and the free alternatives for features that need native machinery
+(screenshot OCR via iOS Live Text → paste, manual entry, JSON export/import).
+
+On **Windows 11 x64**, the same web app installs as a desktop app: download
+`WarCabinetDesktopSetup-<version>.exe` (Start Menu and desktop shortcut) or
+the portable zip from <https://github.com/jkillagen42-cell/war-cabinet-app/releases>.
+See [docs/WINDOWS-DESKTOP.md](WINDOWS-DESKTOP.md).
+
+## Native SwiftUI app (sideload)
+
+There is no Mac in this setup, so the native app is built in the cloud and
+signed on the phone.
 
 ## How it works
 
