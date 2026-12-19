@@ -28,7 +28,13 @@ public sealed class CampaignStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = true,
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters =
+        {
+            new InterchangeDateJsonConverter(),
+            new InterchangeEnumJsonConverterFactory(),
+            new JsonStringEnumConverter(JsonNamingPolicy.CamelCase),
+        },
     };
 
     public CampaignStore(string root)
@@ -140,12 +146,40 @@ public sealed class CampaignStore
 
     public InterchangeDocument ImportDocument(string json)
     {
-        var document = JsonSerializer.Deserialize<InterchangeDocument>(json, Json)
-                       ?? throw new StoreException("The campaign file could not be read.");
-        if (document.SchemaVersion > InterchangeDocument.CurrentSchemaVersion)
+        int? schemaVersion = null;
+        try
+        {
+            using var probe = JsonDocument.Parse(json);
+            if (probe.RootElement.ValueKind != JsonValueKind.Object)
+                throw new StoreException("The campaign file could not be read.");
+            foreach (var property in probe.RootElement.EnumerateObject())
+            {
+                if (!string.Equals(property.Name, "schemaVersion", StringComparison.OrdinalIgnoreCase)) continue;
+                if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var declared) || declared < 0)
+                    throw new StoreException("The campaign file has an invalid schema version.");
+                schemaVersion = declared;
+                break;
+            }
+        }
+        catch (JsonException)
+        {
+            throw new StoreException("The campaign file could not be read.");
+        }
+        if (schemaVersion > InterchangeDocument.CurrentSchemaVersion)
             throw new StoreException(
-                $"This campaign file was written by a newer version of War Cabinet (schema {document.SchemaVersion}) and cannot be read.");
-        return document;
+                $"This campaign file was written by a newer version of War Cabinet (schema {schemaVersion}) and cannot be read.");
+
+        try
+        {
+            var document = JsonSerializer.Deserialize<InterchangeDocument>(json, Json)
+                           ?? throw new StoreException("The campaign file could not be read.");
+            if (document.Campaign is null) throw new StoreException("The campaign file could not be read.");
+            return document;
+        }
+        catch (JsonException)
+        {
+            throw new StoreException("The campaign file could not be read.");
+        }
     }
 }
 

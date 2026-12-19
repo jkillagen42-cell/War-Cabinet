@@ -7,6 +7,7 @@
 import * as engine from "./engine.js";
 import { connectFromHost } from "./backend.js";
 import { native } from "./native.js";
+import { createInterchangeDocument, parseCampaignImport } from "./interchange.js";
 
 const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
@@ -1937,7 +1938,7 @@ function settingsView() {
       h("button", { class: "brass", onclick: exportData }, "Export Campaign Data"),
       h("button", { class: "brass", onclick: importData }, "Import Campaign Data"),
     ),
-    h("div", { class: "tiny", text: "Export/import is optional and uses one JSON file on both the web app and the desktop app, so a campaign can be carried between them by hand." }),
+    h("div", { class: "tiny", text: "Export carries the active round in the shared native JSON format. Import adds a round without replacing existing rounds; older full-store backups are still accepted." }),
   ));
 
   if (native.hasNativeHost) {
@@ -2010,7 +2011,10 @@ function settingsView() {
 }
 
 function exportData() {
-  const json = JSON.stringify(store, null, 2);
+  const campaign = activeCampaign();
+  if (!campaign) { toast("Open a round before exporting."); return; }
+  const document = createInterchangeDocument(campaign, activeOrders());
+  const json = JSON.stringify(document, null, 2);
   const filename = `war-cabinet-${new Date().toISOString().slice(0, 10)}.warcabinet.json`;
   if (native.hasNativeHost) {
     native.exportText(filename, json).then((saved) => toast(saved ? "Exported." : "Export cancelled."))
@@ -2044,14 +2048,13 @@ function importData() {
 
 function applyImportedText(text, okMessage) {
   try {
-    const parsed = JSON.parse(text);
-    if (!parsed || !Array.isArray(parsed.campaigns)) throw new Error("Not a War Cabinet export.");
+    const parsed = parseCampaignImport(text);
     let added = 0;
-    for (const incoming of parsed.campaigns) {
-      const originalId = incoming.id;
-      const originalName = incoming.name ?? "Imported Round";
-      const campaign = { ...incoming };
-      let orders = parsed.orders?.[originalId] ?? [];
+    let importedActiveId = null;
+    for (const entry of parsed.entries) {
+      const campaign = { ...entry.campaign };
+      const originalName = campaign.name ?? "Imported Round";
+      let orders = entry.orders;
       if (store.campaigns.some((existing) => existing.id === campaign.id)) {
         campaign.id = engine.newId();
         campaign.name = `${originalName} (imported)`;
@@ -2059,12 +2062,15 @@ function applyImportedText(text, okMessage) {
       orders = orders.map((order) => ({ ...order, campaignID: campaign.id }));
       store.campaigns.unshift(campaign);
       store.orders[campaign.id] = orders;
+      importedActiveId = campaign.id;
       added += 1;
     }
     if (parsed.settings && typeof parsed.settings === "object") {
       store.settings = { ...store.settings, ...parsed.settings };
     }
-    if (!store.activeCampaignId || !store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
+    if (parsed.format === "interchange" && importedActiveId) {
+      store.activeCampaignId = importedActiveId;
+    } else if (!store.activeCampaignId || !store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
       store.activeCampaignId = store.campaigns[0]?.id ?? null;
     }
     saveStore();

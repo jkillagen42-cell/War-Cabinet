@@ -13,6 +13,7 @@ const ASSETS = [
   "./app.css",
   "./app.js",
   "./engine.js",
+  "./interchange.js",
   "./backend.js",
   "./native.js",
   "./unit-catalogue.txt",

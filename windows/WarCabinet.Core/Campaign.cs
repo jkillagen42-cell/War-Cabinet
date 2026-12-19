@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WarCabinet.Core;
 
 /// <summary>The player's own nation, as recorded for a campaign round.</summary>
@@ -41,6 +43,7 @@ public sealed class ProvinceRecord
     /// <summary>When this record was last confirmed on screen.</summary>
     public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    [JsonIgnore]
     public int FortificationLevel =>
         Buildings
             .Where(building =>
@@ -55,9 +58,11 @@ public sealed class ProvinceRecord
     /// capped at the value the wiki's protection panel reports for a maxed
     /// fortification.
     /// </summary>
+    [JsonIgnore]
     public double FortificationReduction => Math.Min(0.5, FortificationLevel * 0.1);
 
     /// <summary>Provinces at or below this morale are at risk of uprising.</summary>
+    [JsonIgnore]
     public bool IsMoraleCritical => Morale < 40;
 }
 
@@ -68,7 +73,10 @@ public sealed class BuildingRecord
     public int Level { get; set; }
     public int MaxLevel { get; set; }
 
+    [JsonIgnore]
     public bool IsMaxed => Level >= MaxLevel;
+
+    [JsonIgnore]
     public string DisplayName => Level > 0 ? $"{Name} L{Level}" : Name;
 }
 
@@ -94,6 +102,7 @@ public sealed class ArmyRecord
     public Provenance Provenance { get; set; } = Provenance.Observed;
     public DateTimeOffset ObservedAt { get; set; } = DateTimeOffset.UtcNow;
 
+    [JsonIgnore]
     public int TotalUnits => Units.Sum(unit => unit.Count);
 
     public Army AsCombatArmy() =>
@@ -148,6 +157,7 @@ public sealed class EconomySnapshot
     public double? IncomeOf(ResourceType resource) =>
         HourlyIncome.TryGetValue(resource, out var value) ? value : null;
 
+    [JsonIgnore]
     public bool IsEmpty => Stock.Count == 0 && HourlyIncome.Count == 0;
 
     public static EconomySnapshot Unknown() => new();
@@ -174,6 +184,7 @@ public sealed class CollectionRecord
     public int RecordsCreated { get; set; }
     public int RecordsUpdated { get; set; }
 
+    [JsonIgnore]
     public TimeSpan Duration => EndedAt - StartedAt;
 }
 
@@ -325,12 +336,16 @@ public sealed class Campaign
     /// <summary>The last time intelligence was collected, and how much arrived.</summary>
     public CollectionRecord? LastCollection { get; set; }
 
+    [JsonIgnore]
     public IEnumerable<ArmyRecord> FriendlyArmies => Armies.Where(army => army.IsFriendly);
 
+    [JsonIgnore]
     public IEnumerable<ArmyRecord> EnemyArmies => Armies.Where(army => !army.IsFriendly);
 
+    [JsonIgnore]
     public IEnumerable<ProvinceRecord> OwnedProvinces => Provinces.Where(province => province.IsOwned);
 
+    [JsonIgnore]
     public double? AverageMorale
     {
         get
@@ -342,6 +357,7 @@ public sealed class Campaign
     }
 
     /// <summary>Provinces that need attention, worst first.</summary>
+    [JsonIgnore]
     public IReadOnlyList<ProvinceRecord> CriticalProvinces =>
         OwnedProvinces
             .Where(province => province.IsMoraleCritical)
@@ -349,6 +365,7 @@ public sealed class Campaign
             .ToArray();
 
     /// <summary>Total units fielded, across all friendly armies.</summary>
+    [JsonIgnore]
     public int FriendlyUnitCount => FriendlyArmies.Sum(army => army.TotalUnits);
 
     /// <summary>The armour-class mix of the player's whole army, by unit count.</summary>

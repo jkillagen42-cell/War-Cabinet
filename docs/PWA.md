@@ -50,9 +50,12 @@ running on the device:
 - Campaigns, orders, settings and the latest briefing are kept in this
   browser's `localStorage`. Nothing is uploaded. Clearing Safari's site data
   clears them, so **Settings → Export Campaign Data** first.
-- Export/import uses one JSON file and is optional. It is the same format on
-  the web app and the Windows 11 desktop app, so a campaign can be carried
-  between them by hand.
+- Export carries the active round as the native, versioned interchange JSON
+  document (`schemaVersion`, `exportedAt`, `campaign`, `orders`), shared with the
+  iPhone and Windows companion apps. Import adds the round without replacing
+  existing rounds; missing older-file collections remain empty, and files from a
+  newer schema are refused with an explanation. Older web full-store exports and
+  desktop backups remain importable.
 
 ## Features that need local or native machinery — and the free alternatives
 

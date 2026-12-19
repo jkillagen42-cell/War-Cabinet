@@ -98,14 +98,16 @@ The app requires Windows 11 x64 and its built-in WebView2 Runtime (present by
 default; if it has been removed, install it free from Microsoft:
 <https://developer.microsoft.com/microsoft-edge/webview2/>).
 
-## Import/export with the iPhone web app
+## Import/export with the iPhone and Windows companion apps
 
-Settings → Export Campaign Data writes one `.warcabinet.json` file; **Import
-Campaign Data** reads one back. The web app on the iPhone and the Windows
-desktop app use the same format, so a round can be carried between them by
-hand (Files, AirDrop, email). It is optional and never required. Carrying a
-round to or from the native SwiftUI/WPF interchange format is a roadmap item,
-not in this build.
+Settings → Export Campaign Data writes the active round as one `.warcabinet.json`
+file in the shared native interchange shape (`schemaVersion`, `exportedAt`,
+`campaign`, `orders`). **Import Campaign Data** adds that round without replacing
+existing rounds; if its ID already exists, the imported copy gets a new ID and
+its orders are attached to it. The same document can be carried between the
+Windows desktop app, iPhone app and Windows companion by hand (Files, AirDrop,
+email). Newer schema versions are refused with a plain explanation. Older web
+full-store exports and desktop backups remain importable.
 
 ## Rebuild locally
 

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WarCabinet.Core;
 
 /// <summary>The cabinet. Each department is a general with a defined remit.</summary>
@@ -262,6 +264,7 @@ public sealed class Order
     /// The campaign this order belongs to. Orders are stored per campaign, so
     /// two rounds never see each other's inbox.
     /// </summary>
+    [JsonPropertyName("campaignID")]
     public Guid? CampaignId { get; set; }
 
     /// <summary>
@@ -318,8 +321,10 @@ public sealed class Order
         ExpiresAt is { } expiry && (now ?? DateTimeOffset.UtcNow) > expiry;
 
     /// <summary>Confidence expressed the way a staff officer would: a band, not a decimal.</summary>
+    [JsonIgnore]
     public ConfidenceBand ConfidenceBand => ConfidenceBandInfo.BandFor(Confidence);
 
+    [JsonIgnore]
     public string EstimatedDuration
     {
         get

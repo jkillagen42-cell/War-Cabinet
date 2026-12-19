@@ -31,6 +31,7 @@ jobs:
         run: |
           node --check web/app.js
           node --check web/engine.js
+          node --check web/interchange.js
           node --check web/backend.js
           node --check web/native.js
           node --check web/sw.js

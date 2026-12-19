@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as engine from "../engine.js";
+import { createInterchangeDocument, parseCampaignImport } from "../interchange.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -71,6 +72,103 @@ check(sw.includes("./engine.js") && sw.includes("./unit-catalogue.txt") && sw.in
 const shipped = fs.readdirSync(root).filter((name) => name !== "tests" && !name.startsWith("."));
 const forbidden = shipped.filter((name) => /\.env|secret|private|key|ENCRYPTED|\.pem|\.p12/i.test(name));
 check(forbidden.length === 0, `no credential-looking files are shipped: ${forbidden.join(", ")}`);
+
+// MARK: Campaign interchange
+
+section("Campaign interchange");
+{
+  const campaign = makeCampaign("Interchange Round");
+  campaign.nation.doctrine = "panAsian";
+  campaign.provinces = [{
+    id: engine.newId(), name: "Bavaria", isCapital: true, isUrban: false, morale: 72,
+    produces: "rareMaterials", terrain: "plains", buildings: [], isOwned: true,
+    provenance: "observed", observedAt: "2024-01-01T00:00:00Z",
+  }];
+  campaign.briefing = { generatedAt: "2024-01-01T00:00:00Z", priorities: ["web-only"] };
+  const order = makeOrder("carry-round", "Army Command", "In Progress", {
+    campaignId: campaign.id, outcome: "Not Achieved",
+  });
+  order.guidedSteps = [{ id: engine.newId(), instruction: "Advance", location: "Map", expectedResult: "Position held" }];
+  const document = createInterchangeDocument(campaign, [order], "2024-01-02T03:04:05Z");
+  check(document.schemaVersion === 1 && document.exportedAt === "2024-01-02T03:04:05Z", "exports the versioned native document header");
+  check(document.campaign.id === campaign.id && document.campaign.nation.doctrine === "Pan-Asian", "exports one campaign with native enum labels");
+  check(!Object.hasOwn(document.campaign, "briefing") && !Object.hasOwn(document, "campaigns"), "native export omits web-only data and full-store wrappers");
+  check(document.orders.length === 1 && document.orders[0].campaignID === campaign.id && !Object.hasOwn(document.orders[0], "campaignId"), "exports orders attached with the native campaignID key");
+  check(document.orders[0].department === "Army Command" && document.orders[0].status === "In Progress" && document.orders[0].outcome === "Not Achieved", "exports native order enum labels");
+
+  const imported = parseCampaignImport(JSON.stringify(document));
+  check(imported.format === "interchange" && imported.entries.length === 1, "imports a native single-campaign document");
+  check(imported.entries[0].campaign.id === campaign.id && imported.entries[0].orders[0].campaignID === campaign.id, "round trips the campaign and its orders");
+  check(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(document.campaign.createdAt)
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(document.campaign.updatedAt)
+    && !/\.\d{3}Z$/.test(document.campaign.updatedAt), "exports timestamps in the native whole-second ISO-8601 shape");
+}
+{
+  const campaign = makeCampaign("Observed Round");
+  campaign.createdAt = Date.UTC(2024, 0, 2, 3, 4, 5, 678);
+  campaign.provinces = [{
+    id: engine.newId(), name: "Bavaria", isCapital: false, isUrban: true, morale: 72,
+    produces: null, terrain: "plains", buildings: [], isOwned: true, provenance: "observed",
+    observedAt: Date.UTC(2024, 0, 1, 0, 0, 0, 500),
+  }];
+  campaign.economy = { stock: { food: 100 }, hourlyIncome: { food: 5 }, provenance: "observed", observedAt: Date.UTC(2024, 0, 1, 1, 2, 3, 4) };
+  campaign.production = [{
+    id: engine.newId(), itemName: "Infantry", cityName: "Bavaria", completesAt: Date.UTC(2024, 0, 1, 2, 0, 0, 1),
+    quantity: 1, isBuilding: false,
+  }];
+  const order = makeOrder("numeric-dates", "Army Command", "Approved", {
+    createdAt: Date.UTC(2024, 0, 1, 3, 4, 5, 6), decidedAt: Date.UTC(2024, 0, 1, 4, 0, 0, 7), campaignID: null,
+  });
+  const document = createInterchangeDocument(campaign, [order], new Date(Date.UTC(2024, 0, 2, 3, 4, 5, 999)));
+  check(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(document.exportedAt) && !document.exportedAt.includes("."),
+    "exportedAt drops fractional seconds");
+  check(document.campaign.createdAt === "2024-01-02T03:04:05Z"
+    && document.campaign.provinces[0].observedAt === "2024-01-01T00:00:00Z"
+    && document.campaign.economy.observedAt === "2024-01-01T01:02:03Z"
+    && document.campaign.production[0].completesAt === "2024-01-01T02:00:00Z",
+    "campaign and observation timestamps are normalized to the native wire format");
+  check(document.orders[0].createdAt === "2024-01-01T03:04:05Z"
+    && document.orders[0].decidedAt === "2024-01-01T04:00:00Z"
+    && document.orders[0].campaignID === campaign.id,
+    "order timestamps are normalized and orders are attached to the exported round");
+  check(!Object.hasOwn(document.campaign.provinces[0], "produces"), "absent optional fields stay omitted");
+}
+{
+  const imported = parseCampaignImport({
+    schemaVersion: 1,
+    campaign: { nation: {} },
+    orders: [{ department: "army", status: "inProgress", outcome: "notAchieved", campaignId: "old-id" }],
+  });
+  const campaign = imported.entries[0].campaign;
+  const order = imported.entries[0].orders[0];
+  check(Boolean(campaign.id) && campaign.name === "Imported Round" && campaign.nation.doctrine === "Allies", "missing older-file identity and nation fields receive safe defaults");
+  check(campaign.provinces.length === 0 && campaign.armies.length === 0 && campaign.research.length === 0 && campaign.diplomacy.length === 0, "missing older-file collections stay empty");
+  check(order.affectedTargets.length === 0 && Object.keys(order.requiredResources).length === 0 && order.campaignID === "old-id", "missing order fields stay empty and legacy campaignId is accepted");
+  check(order.department === "Army Command" && order.status === "In Progress" && order.outcome === "Not Achieved", "older camel-case enum values normalize to native wire labels");
+}
+{
+  const legacyCampaign = makeCampaign("Legacy Round");
+  legacyCampaign.briefing = { generatedAt: "2024-01-01T00:00:00Z", priorities: ["kept"] };
+  const legacy = parseCampaignImport({
+    schema: 1,
+    settings: { emergencyStopEngaged: true },
+    campaigns: [legacyCampaign],
+    orders: { [legacyCampaign.id]: [{ ...makeOrder("legacy", "army", "inProgress"), campaignId: legacyCampaign.id }] },
+  });
+  check(legacy.format === "store" && legacy.entries.length === 1, "legacy full-store exports remain importable");
+  check(legacy.settings.emergencyStopEngaged && legacy.entries[0].campaign.briefing.priorities[0] === "kept", "legacy settings and web briefing data are preserved");
+  check(legacy.entries[0].orders[0].campaignID === legacyCampaign.id && legacy.entries[0].orders[0].department === "Army Command", "legacy orders are normalized for import");
+}
+{
+  let error = null;
+  try { parseCampaignImport({ schemaVersion: 2, campaign: {}, orders: [] }); } catch (caught) { error = caught; }
+  check(error?.message.includes("newer version") && error?.message.includes("schema 2"), "newer schema versions are rejected with a plain explanation");
+}
+{
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  check(appSource.includes('from "./interchange.js"') && sw.includes("./interchange.js"), "the app imports and service worker precaches interchange support");
+  check(appSource.includes("createInterchangeDocument(campaign, activeOrders())") && appSource.includes("parseCampaignImport(text)"), "the active round export and native/legacy import are wired into the app");
+}
 
 // MARK: Catalogue
 
