@@ -50,10 +50,10 @@
 - **Windows desktop app:** `desktop.yml` verified, published the self-contained
   single-file `WarCabinetDesktop.exe`, assembled the portable zip, compiled the
   Inno Setup installer and published the release with SHA-256 checksums:
-  `WarCabinetDesktopSetup-1.0.1.exe` **37,619,645 bytes**, SHA-256
-  `44cfd5ee599c45dbafef56412ada5e41966a8d86e5756a00623c420fa15e3f3e`;
-  `WarCabinet-1.0.1-desktop-portable-win-x64.zip` **50,939,814 bytes**,
-  SHA-256 `0966941ce6a0e43b177ffce3ae7304dd35b8d21967346397b73591b36dd092ba`.
+  `WarCabinetDesktopSetup-1.0.1.exe` **37,625,103 bytes**, SHA-256
+  `d93b20accbd109750fd01e0dab6699e7884010781b2a9afdf32c3b8cd12e451b`;
+  `WarCabinet-1.0.1-desktop-portable-win-x64.zip` **50,939,867 bytes**,
+  SHA-256 `5a4980218440d6faa923953cf9fe39ee38c9cb518dac202d82e6d8eecaed7d7d`.
   Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.1-desktop-win11>.
   **The window and Windows OCR have not been executed on a Windows 11 machine
   here.**

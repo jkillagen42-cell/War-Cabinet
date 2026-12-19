@@ -111,8 +111,8 @@ Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `WarCabinetDesktopSetup-1.0.1.exe` (installer) | 37,619,645 bytes (35.9 MiB) | `44cfd5ee599c45dbafef56412ada5e41966a8d86e5756a00623c420fa15e3f3e` |
-| `WarCabinet-1.0.1-desktop-portable-win-x64.zip` (portable) | 50,939,814 bytes (48.6 MiB) | `0966941ce6a0e43b177ffce3ae7304dd35b8d21967346397b73591b36dd092ba` |
+| `WarCabinetDesktopSetup-1.0.1.exe` (installer) | 37,625,103 bytes (35.9 MiB) | `d93b20accbd109750fd01e0dab6699e7884010781b2a9afdf32c3b8cd12e451b` |
+| `WarCabinet-1.0.1-desktop-portable-win-x64.zip` (portable) | 50,939,867 bytes (48.6 MiB) | `5a4980218440d6faa923953cf9fe39ee38c9cb518dac202d82e6d8eecaed7d7d` |
 
 This build carries the web app with the digest row fix. The earlier
 `v1.0.0-desktop-win11` release was built before that fix and is superseded.
