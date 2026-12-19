@@ -11,7 +11,7 @@ const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
 const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
 
-let APP_VERSION = "1.0.0";
+let APP_VERSION = "1.0.1";
 let catalogue = new engine.UnitCatalogue();
 
 const TABS = [
