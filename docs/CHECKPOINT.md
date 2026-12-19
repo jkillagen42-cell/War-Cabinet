@@ -37,10 +37,14 @@
   `main`. Live URL: <https://jkillagen42-cell.github.io/war-cabinet-app/>.
 - **Windows desktop app:** `desktop.yml` verified, published the self-contained
   single-file `WarCabinetDesktop.exe`, assembled the portable zip, compiled the
-  Inno Setup installer and published the release with SHA-256 checksums. The
-  sizes and checksums are printed in the run log (`PACKAGE …` lines) and in
-  `SHA256SUMS.txt` attached to the release. **The window and Windows OCR have
-  not been executed on a Windows 11 machine here.**
+  Inno Setup installer and published the release with SHA-256 checksums:
+  `WarCabinetDesktopSetup-1.0.0.exe` **37,660,912 bytes**, SHA-256
+  `b8d77edc8958d3e3e7b8aebd53fab2b63a25848d75401d6154de3234df69585b`;
+  `WarCabinet-1.0.0-desktop-portable-win-x64.zip` **50,938,733 bytes**,
+  SHA-256 `a69e5ebd13f15886cef7914f83ca296a81c2835b9c3678186433fbd7b2414ecf`.
+  Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.0-desktop-win11>.
+  **The window and Windows OCR have not been executed on a Windows 11 machine
+  here.**
 - **Swift iPhone app:** unchanged this session except for the order-outcome and
   digest/dossier work from earlier; the simulator build succeeded then, and the
   test target compiles.

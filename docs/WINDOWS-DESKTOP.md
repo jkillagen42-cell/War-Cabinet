@@ -102,3 +102,22 @@ The `web/` folder is copied into `WebContent/` by the project. CI
 (`.github/workflows/desktop.yml`) runs the web tests first, then publishes,
 zips the portable edition, compiles the Inno Setup installer, and writes
 `SHA256SUMS.txt`.
+
+## Built packages (release v1.0.0-desktop-win11)
+
+Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.0-desktop-win11>
+(built by GitHub Actions on windows-latest, verified by the web tests first).
+
+| File | Size | SHA-256 |
+| --- | --- | --- |
+| `WarCabinetDesktopSetup-1.0.0.exe` (installer) | 37,660,912 bytes (35.9 MiB) | `b8d77edc8958d3e3e7b8aebd53fab2b63a25848d75401d6154de3234df69585b` |
+| `WarCabinet-1.0.0-desktop-portable-win-x64.zip` (portable) | 50,938,733 bytes (48.6 MiB) | `a69e5ebd13f15886cef7914f83ca296a81c2835b9c3678186433fbd7b2414ecf` |
+
+Both are attached to the release together with `SHA256SUMS.txt`. The exe is
+self-contained (the .NET runtime is inside); the only runtime it uses from
+Windows is the WebView2 Runtime that ships with Windows 11 — no browser engine
+is bundled.
+
+Limits of what was verified: the host compiled, published, was zipped and the
+installer compiled in CI, and the shared web tests passed; the window and
+Windows OCR were not executed on a Windows 11 machine here.
