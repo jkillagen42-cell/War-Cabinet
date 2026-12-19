@@ -9,6 +9,10 @@ name: Build Windows 11 desktop app
 on:
   push:
     branches: [main]
+    # Documentation-only pushes do not ship a new desktop package, so the
+    # release assets and their checksums stay as published.
+    paths-ignore:
+      - "docs/**"
   workflow_dispatch:
     inputs:
       version:
