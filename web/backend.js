@@ -127,6 +127,13 @@ export class BackendClient {
   liveStop() { return this.request("POST", "/v1/liverecon/stop", {}, { timeoutMs: 15000 }); }
   liveStatus() { return this.request("GET", "/v1/liverecon/status"); }
 
+  // ------------------------------------------- continuous cycle and clock
+  cycleReport(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/cycle`); }
+  clock(uid) { return this.request("GET", `/v1/campaigns/${encodeURIComponent(uid)}/clock`); }
+  setClock(uid, data) {
+    return this.request("POST", `/v1/campaigns/${encodeURIComponent(uid)}/clock`, data ?? {});
+  }
+
   // ------------------------------------------------------------------ events
   events(since = 0, campaign = null, wait = 0) {
     const params = new URLSearchParams();

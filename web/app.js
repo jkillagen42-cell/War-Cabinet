@@ -54,7 +54,7 @@ const ui = {
     eventsSince: 0, pollTimer: null, polling: false, workspace: null, live: null,
     review: null, windows: [], lastSyncAt: null, wantLive: true, startingLive: false,
     busy: false, browser: "chrome", pasteOutcome: null, chatQuestion: "", chatReply: null,
-    chatBusy: false, layout: null, campaignCount: 0,
+    chatBusy: false, layout: null, campaignCount: 0, cycle: null, clock: null,
   },
 };
 
@@ -355,7 +355,8 @@ function commandView() {
 
   const fragment = document.createDocumentFragment();
 
-  fragment.append(panel("National Status", `Day ${campaign.nation.dayOfGame}`, {
+  const day = campaignDay(campaign);
+  fragment.append(panel("National Status", day === null ? "Campaign" : `Day ${day}`, {
     status: briefing?.nationalStatus ?? "unknown",
   },
     h("div", { class: "figures" },
@@ -372,6 +373,8 @@ function commandView() {
       ? h("div", { class: "small muted", text: "No observations yet. Add them under Intel — type them in, or paste text copied from a game screenshot with iOS Live Text." })
       : null,
   ));
+
+  if (isBackendConnected()) fragment.append(continuousCyclePanel(campaign));
 
   fragment.append(panel("Cabinet", `${engine.DEPARTMENTS.length} departments`, {},
     h("button", { class: "primary", onclick: () => conveneCabinet() }, "Convene the Cabinet"),
@@ -423,6 +426,60 @@ function commandView() {
 
 function isStandalone() {
   return window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+}
+
+function continuousCyclePanel(campaign) {
+  const cycle = ui.backend.cycle;
+  const live = ui.backend.live || {};
+  const fresh = freshnessLabel();
+  const clock = ui.backend.clock || {};
+  const observed = clock.lastObservationAt ? relativeTime(clock.lastObservationAt) : "never";
+  const children = [
+    h("div", { class: "small secondary", text: "Call of War runs in real time: there are no turns to wait for. LiveRecon reads what you show it, campaign memory is updated, and the ministries meet again whenever the picture changes." }),
+    h("div", { class: "figures" },
+      figure("Game day", clock.gameDay ?? "—", "in game"),
+      figure("Speed", clock.gameSpeed ? `${clock.gameSpeed}×` : "—", "game speed"),
+      figure("Read", observed, "last observation"),
+      figure("Fresh", fresh.status === "sound" ? "yes" : fresh.status === "caution" ? "aging" : "stale", null, fresh.status)),
+    h("div", { class: "tiny", text: fresh.text }),
+    h("div", { class: "row" },
+      h("div", { class: "grow small", text: live.running
+        ? `Live observation is ${String(live.state || "observing")}${live.screen_label ? ` on ${live.screen_label}` : ""}.`
+        : "Live observation is off. Start it to collect continuously while you play." }),
+      h("button", { class: "quiet", onclick: () => { ui.tab = "intel"; render(); } }, "Open collection")),
+  ];
+
+  if (cycle) {
+    const chief = cycle.chief || {};
+    const verification = cycle.verification || {};
+    children.push(divider());
+    children.push(h("div", { class: "overline", text: "Chief of Staff — continuous report" }));
+    children.push(h("div", { class: "small", text: chief.summary || "Nothing reported yet." }));
+    const developments = chief.developments || [];
+    if (developments.length) {
+      for (const item of developments.slice(0, 4)) {
+        children.push(h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: item.title }),
+            h("div", { class: "tiny", text: `${engine.DEPARTMENT_SHORT[item.department] ?? item.department} · ${item.severity}${item.verified ? " · verified" : ""}` }))));
+      }
+    } else {
+      children.push(h("div", { class: "small muted", text: "No new verified development since the previous pass." }));
+    }
+    children.push(h("div", { class: "tiny", text: `Inspector General: ${verification.verdict || "not run"} — ${verification.verified ?? 0} verified of ${verification.checked ?? 0} checked${verification.downgraded ? `, ${verification.downgraded} downgraded` : ""}.` }));
+    children.push(h("div", { class: "tiny", text: `Pass finished ${relativeTime(cycle.createdAt)}. Every finding is advisory and changes no record.` }));
+  } else {
+    children.push(divider());
+    children.push(h("div", { class: "small muted", text: "No analysis pass has run yet. It runs by itself as soon as campaign memory changes." }));
+  }
+
+  children.push(divider());
+  children.push(h("div", { class: "row-buttons" },
+    h("button", { class: "quiet", onclick: () => refreshContinuousCycle().then(() => render()) }, "Refresh report"),
+    live.running
+      ? h("button", { class: "quiet", onclick: () => backendLive("pause") }, "Pause observation")
+      : h("button", { class: "green", onclick: () => backendLive("start") }, "Start observation")));
+  return panel("Continuous Operations", "Real time", { status: cycle ? "sound" : "unknown" }, ...children);
 }
 
 function objectivesPanel(campaign) {
@@ -1792,6 +1849,46 @@ function backendLabel() {
   return ui.backend.status === "error" ? "Backend error" : "Offline preview";
 }
 
+/** Reads the continuous cycle report and the campaign clock for the active campaign. */
+async function refreshContinuousCycle() {
+  const client = ui.backend.client;
+  const campaign = activeCampaign();
+  if (!client || !campaign) return;
+  try {
+    const [cycleResult, clock] = await Promise.all([
+      client.cycleReport(campaign.id),
+      client.clock(campaign.id),
+    ]);
+    ui.backend.cycle = cycleResult?.cycle ?? null;
+    ui.backend.clock = clock ?? null;
+    if (cycleResult?.cycle?.clock) ui.backend.clock = { ...(ui.backend.clock || {}), ...cycleResult.cycle.clock };
+  } catch (error) {
+    ui.backend.error = backendErrorMessage(error);
+  }
+}
+
+/** The in-game day follows the campaign clock, then the nation record. */
+function campaignDay(campaign) {
+  const clockDay = ui.backend.clock?.gameDay;
+  if (typeof clockDay === "number") return clockDay;
+  return campaign?.nation?.dayOfGame ?? null;
+}
+
+function campaignSpeedLabel() {
+  const speed = ui.backend.clock?.gameSpeed;
+  if (typeof speed !== "number" || !(speed > 0)) return "not recorded";
+  return `${speed}× speed`;
+}
+
+function freshnessLabel() {
+  const age = ui.backend.clock?.lastObservationAgeSeconds;
+  if (typeof age !== "number") return { text: "No observation on file yet", status: "unknown" };
+  if (age < 300) return { text: "Intelligence is seconds old", status: "sound" };
+  if (age < 3600) return { text: `Intelligence is ${Math.trunc(age / 60)} minutes old`, status: "sound" };
+  if (age < 21600) return { text: `Intelligence is ${Math.trunc(age / 3600)} hours old`, status: "caution" };
+  return { text: `Intelligence is ${Math.trunc(age / 3600)} hours old — stale`, status: "critical" };
+}
+
 function quietRender() {
   const active = document.activeElement;
   const tag = active?.tagName ?? "";
@@ -1842,7 +1939,10 @@ function applyBackendConnection(connection) {
   startBackendPolling();
   toast(`Python backend connected${connection.health?.version ? ` (v${connection.health.version})` : ""}.`);
   render();
-  syncBackendAll().then(() => ensureBackendLive()).catch((error) => {
+  syncBackendAll().then(() => {
+    ensureBackendLive();
+    refreshContinuousCycle().catch(() => {});
+  }).catch((error) => {
     ui.backend.error = backendErrorMessage(error);
     render();
   });
@@ -2104,6 +2204,7 @@ async function pollBackend() {
       ui.backend.error = backendErrorMessage(error);
     }
     if (changed) quietRender();
+    refreshContinuousCycle().catch(() => {});
   } finally {
     ui.backend.polling = false;
   }

@@ -566,10 +566,10 @@ section("Backend client");
   check(last().url.endsWith("/v1/events?since=12&campaign=u"), "events carry since and campaign");
   await client.events(12, "u", 5);
   check(last().url.endsWith("/v1/events?since=12&campaign=u&wait=5"), "events carry the long-poll wait");
-  reply = { ok: false, status: 400, body: { error: "A round name is required." } };
+  reply = { ok: false, status: 400, body: { error: "A campaign name is required." } };
   let failed = null;
   try { await client.createCampaign({}); } catch (error) { failed = error; }
-  check(failed instanceof BackendError && failed.message === "A round name is required." && failed.status === 400, "backend errors keep their message and status");
+  check(failed instanceof BackendError && failed.message === "A campaign name is required." && failed.status === 400, "backend errors keep their message and status");
   const broken = new BackendClient({ baseUrl: "http://127.0.0.1:1", token: "t", fetchImpl: async () => { throw new Error("connect ECONNREFUSED"); } });
   let network = null;
   try { await broken.health(); } catch (error) { network = error; }
