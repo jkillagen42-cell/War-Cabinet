@@ -84,7 +84,7 @@ dossier, manual intelligence and pasted-text extraction all run in the browser.
 
 ## Verified in this build
 
-- `node web/tests/run.mjs` — **PASS 171 checks**: shipped files and version
+- `node web/tests/run.mjs` — **PASS 1737 checks**: shipped files and version
   consistency, the catalogue (174 records, 38 unit types, 696 resolved
   unit/level/doctrine combinations; Allies `.observed`, others `.estimated`),
   doctrine scaling, damage potential, combat determinism and known outcomes,
