@@ -96,6 +96,78 @@ jobs:
           $lines | Set-Content -Encoding ascii SHA256SUMS.txt
           Get-Content SHA256SUMS.txt
 
+      - name: Write provenance and dependency manifest
+        shell: pwsh
+        run: |
+          $installer = "windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe"
+          $portable = "WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip"
+          $packages = @()
+          foreach ($file in @($installer, $portable)) {
+            $packages += [ordered]@{
+              name = Split-Path $file -Leaf
+              bytes = (Get-Item $file).Length
+              sha256 = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            }
+          }
+          $dotnet = (& dotnet --version | Out-String).Trim()
+          $inno = "unknown"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) { $inno = (Get-Item $iscc).VersionInfo.ProductVersion }
+
+          $provenance = [ordered]@{
+            schema = "warcabinet.release-provenance.v1"
+            version = "${{ env.APP_VERSION }}"
+            source_repository = "${{ github.repository }}"
+            source_commit = "${{ github.sha }}"
+            workflow = "${{ github.workflow }}"
+            run_id = "${{ github.run_id }}"
+            run_attempt = "${{ github.run_attempt }}"
+            run_url = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            runner = "${{ runner.os }}"
+            dotnet_sdk = $dotnet
+            inno_setup = $inno
+            packages = $packages
+          }
+          $provenance | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 provenance.json
+
+          $libraries = @()
+          try {
+            foreach ($proj in Get-ChildItem -Path windows -Recurse -Filter *.csproj) {
+              [xml]$xml = Get-Content $proj.FullName
+              foreach ($node in $xml.SelectNodes("//PackageReference")) {
+                $libraries += [ordered]@{
+                  name = $node.Include
+                  version = "$($node.Version)"
+                  project = $proj.FullName.Substring((Get-Location).Path.Length + 1).Replace("\", "/")
+                }
+              }
+            }
+          } catch {
+            Write-Host "Could not read the project files for the library list: $_"
+          }
+
+          $manifest = [ordered]@{
+            schema = "warcabinet.dependency-manifest.v1"
+            version = "${{ env.APP_VERSION }}"
+            web_app_version = (Get-Content web/version.json | ConvertFrom-Json).version
+            build_tools = @(
+              [ordered]@{ name = ".NET SDK"; version = $dotnet; role = "build" }
+              [ordered]@{ name = "Inno Setup"; version = $inno; role = "installer" }
+              [ordered]@{ name = "Node.js"; version = ((& node --version | Out-String).Trim()); role = "web tests" }
+            )
+            build_libraries = $libraries
+            run_time = @(
+              [ordered]@{ name = "WebView2 Runtime"; version = "ships with Windows 11"; role = "desktop host" }
+              [ordered]@{ name = "Python backend (local-war-cabinet-core)"; version = "0.2.1"; role = "loopback-only sidecar" }
+              [ordered]@{ name = "pillow / pytesseract / Tesseract OCR"; version = "installed by the host on demand"; role = "OCR" }
+            )
+            paid_services = @()
+          }
+          $manifest | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 dependency-manifest.json
+          Get-Content provenance.json
+          Get-Content dependency-manifest.json
+
       - name: Upload the installer and portable edition
         uses: actions/upload-artifact@v4
         with:
@@ -104,6 +176,8 @@ jobs:
             windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe
             WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip
             SHA256SUMS.txt
+            provenance.json
+            dependency-manifest.json
           if-no-files-found: error
 
       - name: Publish the release
@@ -119,6 +193,8 @@ jobs:
             - `WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe` — per-user installer with a Start Menu entry and a desktop shortcut. Windows 11 already includes the WebView2 Runtime it uses, so no browser engine is bundled.
             - `WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip` — portable edition; unzip and run `WarCabinetDesktop.exe`. Keep the `WebContent` folder beside it.
             - `SHA256SUMS.txt` — SHA-256 checksums for both files.
+            - `provenance.json` — source commit, workflow run, builder, SDK and Inno Setup versions, and the size and SHA-256 of each package.
+            - `dependency-manifest.json` — every build tool and library at its pinned version, and the run-time pieces the host looks for.
 
             The installer is unsigned, so Windows shows a SmartScreen notice on first run: choose "More info", then "Run anyway". The web app opens directly — no PowerShell, command prompt, server or .NET install is needed. Data stays in `%LOCALAPPDATA%\WarCabinet\Desktop`, with ten rotating backups in `Backups`. Uninstalling leaves the data and backups in place.
 
@@ -127,4 +203,6 @@ jobs:
             windows/WarCabinet.Desktop.Installer/Output/WarCabinetDesktopSetup-${{ env.APP_VERSION }}.exe
             WarCabinet-${{ env.APP_VERSION }}-desktop-portable-win-x64.zip
             SHA256SUMS.txt
+            provenance.json
+            dependency-manifest.json
           fail_on_unmatched_files: true
