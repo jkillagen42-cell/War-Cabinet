@@ -25,11 +25,11 @@
     own layout of the same 769 cases / 40,459 values;
   - `Windows 11 host, installer and portable`: compiled and published
     **`v1.3.0-desktop-win11`** with `WarCabinetDesktopSetup-1.3.0.exe`
-    (37,666,360 bytes, SHA-256
-    `e715f2810973237a5857d144048140e31f4c09256d6b20a9eda6c619e6f03363`),
-    `WarCabinet-1.3.0-desktop-portable-win-x64.zip` (50,991,750 bytes,
-    SHA-256 `99e64ee8df988f5d5e9f62a1f20b25799c09de060806bfcba2ccf7a68c479946`)
-    and `SHA256SUMS.txt`;
+    (≈37.7 MB), `WarCabinet-1.3.0-desktop-portable-win-x64.zip` (≈51.0 MB),
+    `SHA256SUMS.txt`, `provenance.json` (source commit, run, toolchain and
+    per-package digests) and `dependency-manifest.json`. The release is
+    republished on every push to `main`, so `provenance.json` on the release is
+    the record of the commit and digests that are attached;
   - `Windows 11 build, test, package` (companion): published the WPF
     `WarCabinet.exe` as `v1.0.0-windows`.
 - **Catalogue tests corrected in `edc487e` (C# and Swift together):** the roster

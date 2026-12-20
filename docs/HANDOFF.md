@@ -12,7 +12,7 @@ things stand and what to do next.
 | Source | `jkillagen42-cell/War-Cabinet` (private), `main`, `edc487e` and `f58ae0d` (CI-regenerated corpus). The public mirror `jkillagen42-cell/war-cabinet-app` is untouched. |
 | Shared web app version | **1.3.0** (`web/version.json` is the single source) |
 | Python backend | `jkillagen42-cell/local-war-cabinet-core` @ `9f9e60d`, version 0.2.1, API 0.1.0, private release `backend-v0.2.1` |
-| Published desktop release | **1.3.0**, `v1.3.0-desktop-win11` (private, prerelease), built by `desktop.yml` on `edc487e`. `v1.2.1-desktop-win11` stays as the rollback. |
+| Published desktop release | **1.3.0**, `v1.3.0-desktop-win11` (private, prerelease), built by `desktop.yml`. It carries the installer, the portable ZIP, `SHA256SUMS.txt`, `provenance.json` and `dependency-manifest.json`; each push to `main` refreshes them, so `provenance.json` is the record of which commit and digests are attached. `v1.2.1-desktop-win11` stays as the rollback. |
 | Companion release | `v1.0.0-windows` (the older WPF `WarCabinet.exe` companion), published by `windows.yml` on `edc487e`. |
 | GitHub Actions | **running again** (the account billing block was resolved 2026-12-20 UTC). Every job on `edc487e` passed except the macOS IPA job — see the Actions table below. |
 | NOMAD | War Cabinet registered as the first production delivery candidate in `jkillagen42-cell/NOMAD-Relay` (`registry/candidates/war-cabinet.json`, `docs/WAR-CABINET-CANDIDATE.md`, commit `079b679` and later). Delivery pending. |

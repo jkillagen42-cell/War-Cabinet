@@ -26,9 +26,29 @@ Release: <https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.3.0-de
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| [`WarCabinetDesktopSetup-1.3.0.exe`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinetDesktopSetup-1.3.0.exe) | 37,666,360 bytes | `e715f2810973237a5857d144048140e31f4c09256d6b20a9eda6c619e6f03363` |
-| [`WarCabinet-1.3.0-desktop-portable-win-x64.zip`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinet-1.3.0-desktop-portable-win-x64.zip) | 50,991,750 bytes | `99e64ee8df988f5d5e9f62a1f20b25799c09de060806bfcba2ccf7a68c479946` |
-| [`SHA256SUMS.txt`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/SHA256SUMS.txt) | — | — |
+| [`WarCabinetDesktopSetup-1.3.0.exe`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinetDesktopSetup-1.3.0.exe) | 37,690,566 bytes | `c46fcd5460a90bf56f5b54b18253e4262095bbc33177192eedc4b79607a0ff44` |
+| [`WarCabinet-1.3.0-desktop-portable-win-x64.zip`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinet-1.3.0-desktop-portable-win-x64.zip) | 50,991,666 bytes | `31618c4d0ac0063b72d27667f6cb667bd2a06addc70175b07feba86dbd16bba4` |
+| [`SHA256SUMS.txt`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/SHA256SUMS.txt) | — | the two digests above |
+| [`provenance.json`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/provenance.json) | — | source commit, run, toolchain and per-package digests |
+| [`dependency-manifest.json`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/dependency-manifest.json) | — | build tools, pinned packages and run-time pieces |
+
+The numbers above are the build published by run
+[50595899814](https://github.com/jkillagen42-cell/War-Cabinet/actions/runs/50595899814)
+(source `42b7e4f`, 2026-12-20 UTC). Because `desktop.yml` republishes the
+release on every push to `main`, a later commit replaces these assets; the
+`provenance.json` and `SHA256SUMS.txt` attached to the release always name the
+commit and the digests of the packages that are actually there, and the
+installer embeds the same web files either way.
+
+The rebuilds are not byte-for-byte reproducible — the installer embeds a build
+timestamp and the publish writes fresh binaries — so the digests differ by a
+few bytes between runs while the contents do not (four builds between `edc487e`
+and `42b7e4f` produced the same 174-record catalogue, the same `WebContent/`
+and package sizes within 30 KB of each other). The provenance of that run
+records `dotnet_sdk` 11.0.101 — the SDK the runner selects, with 8.x to 11.x
+installed — `inno_setup` 6.7.1 (read from the compiler's uninstall entry after
+`42b7e4f`), Node 22.24.0 and the five pinned NuGet packages with their
+projects.
 
 Both packages were built by `desktop.yml` job **Windows 11 host, installer and
 portable** on GitHub's `windows-latest` runner from `edc487e` (run
