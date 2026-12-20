@@ -1,50 +1,51 @@
 # Development checkpoint
 
-## 1.3.0 release preparation (2026-12-20 — `9984434` and later)
+## 1.3.0 release (2026-12-20 — `edc487e`, corpus `f58ae0d`, notes `b4a0a19`)
 
 - **Version:** the shared web app moved to **1.3.0** (`web/version.json`,
-  `package.json`, `app.js`, `sw.js`). The published `1.2.1` desktop release and
-  the public `1.0.1` mirror are untouched and stay as the rollback.
+  `package.json`, `app.js`, `sw.js`). The public `1.0.1` mirror is untouched;
+  `v1.2.1-desktop-win11` stays as the rollback.
 - **What 1.3.0 carries:** the First Run panel, diagnostics export with credential
   and path redaction, the manual Draft an Order form, native round interchange,
   backend `>= 0.2.1` / API `0.1.0` compatibility enforcement, and the committed
   parity corpus (769 cases, 40,459 values). See
   [RELEASE-1.3.0.md](RELEASE-1.3.0.md).
-- **Local verification instead of Actions:** GitHub Actions is refused before its
-  steps on every job of this repository (`The job was not started because recent
-  account payments have failed or your spending limit needs to be increased`).
-  `tools/local_verify.sh` reproduces the workflow steps on any host with Node,
-  Python 3 and the .NET 9 SDK, and `tools/nuget_feed.py` restores NuGet packages
-  from a local flat feed when the SDK cannot reach `api.nuget.org`.
-- **Verified locally this pass** (macOS arm64 build host, .NET SDK 9.0.321,
-  Node 22, Python 3.9.6):
-  - web tests **1,845 checks pass**, every web script parses;
-  - `tools/CoreVerify` **156 checks pass**, parity **40,459 values across 769
-    cases, 0 mismatches**;
-  - the Swift emitter regenerates a semantically identical corpus;
-  - the C# xUnit suite runs **76 pass, 2 fail**; both failures are the
-    pre-existing stale `CatalogueTests` expectations (the shared catalogue has
-    never contained `Paratroopers`, and Comintern's Infantry modifier changes
-    production time rather than hitpoints), unchanged by this work;
-  - the WPF companion builds with **0 warnings, 0 errors** and the WinForms
-    desktop host publishes for `win-x64` (one pre-existing WindowsBase warning).
-- **Portable package built locally:** `WarCabinet-1.3.0-desktop-portable-win-x64.zip`,
-  49,396,742 bytes, SHA-256
-  `bb1bb864ec455618b20e54d7ff54d59ca15e39d208a8d36a3964d1fdd86f9465`. It proves the
-  source packages correctly; it is not the distributable because Inno Setup only
-  runs on Windows.
-- **Installer:** `windows/build-release.ps1` builds tests → publish → portable ZIP
-  → Inno Setup installer → `SHA256SUMS.txt`, `provenance.json` and
-  `dependency-manifest.json` in one command on the Windows 11 PC.
+- **GitHub Actions runs again** since 2026-12-20 UTC (the account billing block
+  was resolved). `tools/local_verify.sh` and `tools/nuget_feed.py` remain for
+  hosts without a NuGet feed or without Actions, but they are no longer the only
+  route.
+- **Official Actions results on `edc487e`:**
+  - `web` and `Verify the web app`: **1,845 checks pass**; Pages deploy skipped
+    because the private repository is not the published site;
+  - `Core engine (Linux)` and `Windows 11 build, test, package`: **78 xUnit tests
+    pass**, `CoreVerify` **156 checks**, parity **40,459 values across 769 cases,
+    0 mismatches** (the parity tests now pass on the committed corpus);
+  - `Emit Swift corpus and verify C#`: the Swift emitter regenerates the corpus
+    and the C# engine reproduces it; the bot commit `f58ae0d` is the emitter's
+    own layout of the same 769 cases / 40,459 values;
+  - `Windows 11 host, installer and portable`: compiled and published
+    **`v1.3.0-desktop-win11`** with `WarCabinetDesktopSetup-1.3.0.exe`
+    (37,666,360 bytes, SHA-256
+    `e715f2810973237a5857d144048140e31f4c09256d6b20a9eda6c619e6f03363`),
+    `WarCabinet-1.3.0-desktop-portable-win-x64.zip` (50,991,750 bytes,
+    SHA-256 `99e64ee8df988f5d5e9f62a1f20b25799c09de060806bfcba2ccf7a68c479946`)
+    and `SHA256SUMS.txt`;
+  - `Windows 11 build, test, package` (companion): published the WPF
+    `WarCabinet.exe` as `v1.0.0-windows`.
+- **Catalogue tests corrected in `edc487e` (C# and Swift together):** the roster
+  test now names the 38 units the shared catalogue actually carries and compares
+  the sets both ways, and the doctrine test compares every figure a doctrine can
+  move instead of assuming every doctrine changes Infantry hitpoints. Nothing in
+  the engine, the catalogue or the parity tests changed.
 - **NOMAD:** War Cabinet is registered as the candidate for NOMAD's first
   production delivery in `jkillagen42-cell/NOMAD-Relay`
   (`registry/candidates/war-cabinet.json`, `docs/WAR-CABINET-CANDIDATE.md`,
   additive allowlist entries; nine new tests). The prepared 1.3.0 delivery is
-  recorded with its resume command and stays pending until the installer exists
-  and the sender on Wimblton signs the instruction.
-- **Not yet done:** compiling the installer, publishing `v1.3.0-desktop-win11`,
-  the NOMAD delivery itself, and every Windows 11 check listed in
-  [RELEASE-1.3.0.md](RELEASE-1.3.0.md).
+  recorded with its resume command and stays pending until the sender on Wimblton
+  signs the instruction.
+- **Not yet done:** the NOMAD delivery itself, and every Windows 11 check listed
+  in [RELEASE-1.3.0.md](RELEASE-1.3.0.md). Nothing has been installed or run on
+  the Windows 11 PC.
 
 ## What is in this build
 
@@ -60,9 +61,9 @@
 | Intelligence (web) | `web/engine.js`, `web/app.js` | Classification and extraction from pasted text (iOS Live Text or native Windows OCR), manual entry, provenance, unreadable fields |
 | Web app / PWA | `web/` (`index.html`, `app.css`, `app.js`, `engine.js`, `backend.js`, `native.js`, `sw.js`, `manifest.webmanifest`, `unit-catalogue.txt`, `version.json`, `icons/icon.svg`) | Dark command-centre UI, offline service worker cache, `localStorage` store, export/import JSON; installable on iPhone via Add to Home Screen; optional loopback connection to the Python backend (LiveRecon, review, briefing, chat); deployed to GitHub Pages at 1.0.1; 1.1.0 is in the working tree and not yet deployed |
 | Windows 11 desktop app | `windows/WarCabinet.Desktop/` (WinForms + WebView2), `windows/WarCabinet.Desktop.Installer/WarCabinetDesktop.iss` | Hosts the same `web/` files from a local virtual host — no server, no browser engine bundled; native dialogs, rotating backups (last 10), restore, Windows OCR; Inno Setup installer with Start Menu and desktop shortcut; portable zip |
-| Parity | `shared/parity-corpus.json` (generated locally, not committed), `tools/verify/ParityEmit.swift`, `tools/CoreVerify` | 769 cases, 40,459 values — Swift vs C# |
-| Tests | `War Cabinet MobileTests/EngineTests.swift`, `windows/WarCabinet.Core.Tests/`, `web/tests/run.mjs` | Swift XCTest (compiled for the simulator), xUnit suite, Node web tests (1,737 checks) |
-| CI | `.github/workflows/build.yml` (iPhone IPA), `windows.yml` (Windows companion), `web.yml` (web tests), `pages.yml` (verify + GitHub Pages deploy), `desktop.yml` (verify + Windows desktop package and release) | |
+| Parity | `shared/parity-corpus.json` (committed; regenerated by `parity.yml` to `f58ae0d`), `tools/verify/ParityEmit.swift`, `tools/CoreVerify` | 769 cases, 40,459 values — Swift vs C#, 0 mismatches |
+| Tests | `War Cabinet MobileTests/EngineTests.swift`, `windows/WarCabinet.Core.Tests/`, `web/tests/run.mjs` | Swift XCTest (simulator run in `build.yml`), xUnit suite (78 tests), Node web tests (1,845 checks; also the gate for Pages and the desktop package) |
+| CI | `.github/workflows/build.yml` (iPhone IPA), `windows.yml` (Windows companion), `web.yml` (web tests), `pages.yml` (verify + GitHub Pages deploy), `desktop.yml` (verify + Windows desktop package and release), `parity.yml` (regenerate and verify the corpus) | all six run on push to `main`; the Pages deploy job runs only on the public deployment repository |
 
 ## Gameplay observation, collection and desktop update (2026-12-19 — working tree)
 
