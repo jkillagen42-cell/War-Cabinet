@@ -1,6 +1,53 @@
 # Development checkpoint
 
+## 1.3.0 release preparation (2026-12-20 — `9984434` and later)
+
+- **Version:** the shared web app moved to **1.3.0** (`web/version.json`,
+  `package.json`, `app.js`, `sw.js`). The published `1.2.1` desktop release and
+  the public `1.0.1` mirror are untouched and stay as the rollback.
+- **What 1.3.0 carries:** the First Run panel, diagnostics export with credential
+  and path redaction, the manual Draft an Order form, native round interchange,
+  backend `>= 0.2.1` / API `0.1.0` compatibility enforcement, and the committed
+  parity corpus (769 cases, 40,459 values). See
+  [RELEASE-1.3.0.md](RELEASE-1.3.0.md).
+- **Local verification instead of Actions:** GitHub Actions is refused before its
+  steps on every job of this repository (`The job was not started because recent
+  account payments have failed or your spending limit needs to be increased`).
+  `tools/local_verify.sh` reproduces the workflow steps on any host with Node,
+  Python 3 and the .NET 9 SDK, and `tools/nuget_feed.py` restores NuGet packages
+  from a local flat feed when the SDK cannot reach `api.nuget.org`.
+- **Verified locally this pass** (macOS arm64 build host, .NET SDK 9.0.321,
+  Node 22, Python 3.9.6):
+  - web tests **1,845 checks pass**, every web script parses;
+  - `tools/CoreVerify` **156 checks pass**, parity **40,459 values across 769
+    cases, 0 mismatches**;
+  - the Swift emitter regenerates a semantically identical corpus;
+  - the C# xUnit suite runs **76 pass, 2 fail**; both failures are the
+    pre-existing stale `CatalogueTests` expectations (the shared catalogue has
+    never contained `Paratroopers`, and Comintern's Infantry modifier changes
+    production time rather than hitpoints), unchanged by this work;
+  - the WPF companion builds with **0 warnings, 0 errors** and the WinForms
+    desktop host publishes for `win-x64` (one pre-existing WindowsBase warning).
+- **Portable package built locally:** `WarCabinet-1.3.0-desktop-portable-win-x64.zip`,
+  49,396,742 bytes, SHA-256
+  `bb1bb864ec455618b20e54d7ff54d59ca15e39d208a8d36a3964d1fdd86f9465`. It proves the
+  source packages correctly; it is not the distributable because Inno Setup only
+  runs on Windows.
+- **Installer:** `windows/build-release.ps1` builds tests → publish → portable ZIP
+  → Inno Setup installer → `SHA256SUMS.txt`, `provenance.json` and
+  `dependency-manifest.json` in one command on the Windows 11 PC.
+- **NOMAD:** War Cabinet is registered as the candidate for NOMAD's first
+  production delivery in `jkillagen42-cell/NOMAD-Relay`
+  (`registry/candidates/war-cabinet.json`, `docs/WAR-CABINET-CANDIDATE.md`,
+  additive allowlist entries; nine new tests). The prepared 1.3.0 delivery is
+  recorded with its resume command and stays pending until the installer exists
+  and the sender on Wimblton signs the instruction.
+- **Not yet done:** compiling the installer, publishing `v1.3.0-desktop-win11`,
+  the NOMAD delivery itself, and every Windows 11 check listed in
+  [RELEASE-1.3.0.md](RELEASE-1.3.0.md).
+
 ## What is in this build
+
 
 | Part | Files | State |
 | --- | --- | --- |

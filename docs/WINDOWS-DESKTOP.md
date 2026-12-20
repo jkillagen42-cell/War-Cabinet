@@ -123,6 +123,36 @@ The `web/` folder is copied into `WebContent/` by the project. CI
 zips the portable edition, compiles the Inno Setup installer, and writes
 `SHA256SUMS.txt`.
 
+### Without GitHub Actions: one command on the Windows PC
+
+GitHub Actions is refused before its steps on this repository by the account
+billing/spending-limit block, and Inno Setup only runs on Windows. From the
+repository root on the Windows 11 PC:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File windows\build-release.ps1
+```
+
+That script runs the web-test release gate, publishes the self-contained host,
+assembles the portable ZIP, installs Inno Setup with winget if it is missing,
+compiles `WarCabinetDesktopSetup-<version>.exe` and writes `SHA256SUMS.txt`,
+`provenance.json` and `dependency-manifest.json` into `dist\release-<version>\`.
+It uploads nothing. `-SkipTests` exists for a smoke build only.
+
+The same steps run on any macOS or Linux host for the .NET and web parts with
+`tools/local_verify.sh --windows`, which cross-builds both Windows targets for
+`win-x64` and regenerates the Swift parity corpus with `--swift-parity`.
+
+## 1.3.0
+
+Version 1.3.0 adds the First Run panel, the diagnostics export, the manual
+order form, native round interchange and the committed parity corpus. Local
+checks: web 1,845 checks, `CoreVerify` 156 checks with parity 40,459 values
+across 769 cases and 0 mismatches, and the desktop host cross-published for
+`win-x64`. The installer for 1.3.0 has **not** been compiled yet, and the app has
+not been installed on Windows 11. See [RELEASE-1.3.0.md](RELEASE-1.3.0.md).
+
+
 ## Built packages (release v1.0.1-desktop-win11)
 
 Release: <https://github.com/jkillagen42-cell/war-cabinet-app/releases/tag/v1.0.1-desktop-win11>

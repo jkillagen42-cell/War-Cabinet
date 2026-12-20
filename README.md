@@ -28,6 +28,12 @@ account, SideStore, subscription or paid API. See [docs/PWA.md](docs/PWA.md).
 the same web app hosted by a native WebView2 window, with native dialogs,
 backups and Windows OCR. See [docs/WINDOWS-DESKTOP.md](docs/WINDOWS-DESKTOP.md).
 
+The current release being prepared is **1.3.0** (First Run, diagnostics export,
+manual orders, native round interchange): see
+[docs/RELEASE-1.3.0.md](docs/RELEASE-1.3.0.md). It is also the first War Cabinet
+package registered for signed delivery through NOMAD-Relay.
+
+
 
 ## Why guided execution, not automation
 
@@ -62,7 +68,15 @@ release. Tests: `node web/tests/run.mjs`. See [docs/PWA.md](docs/PWA.md).
 
 **Windows 11 desktop app:** `dotnet publish windows/WarCabinet.Desktop` (see
 [docs/WINDOWS-DESKTOP.md](docs/WINDOWS-DESKTOP.md)); the installer and portable
-edition are built by `.github/workflows/desktop.yml`.
+edition are built by `.github/workflows/desktop.yml`, or on the Windows PC itself
+with `windows\build-release.ps1` when Actions is unavailable.
+
+**Verifying without GitHub Actions:** `tools/local_verify.sh` runs the same
+checks (web tests, parse checks, catalogue comparison, `tools/CoreVerify`, the
+xUnit suite), with `--swift-parity` to regenerate the corpus on macOS and
+`--windows` to cross-build both Windows targets for `win-x64`.
+`tools/nuget_feed.py` restores NuGet packages from a local feed when the SDK
+cannot reach `api.nuget.org`.
 
 **iPhone (native):** `docs/INSTALL.md` — cloud build produces an unsigned IPA; SideStore/AltStore signs it on-device.
 

@@ -39,9 +39,17 @@
 
 ## What is limited, by design or by fact
 
+- **GitHub Actions is refused on this repository.** Every job on `9984434` was
+  stopped before its steps with "The job was not started because recent account
+  payments have failed or your spending limit needs to be increased". Pushes and
+  releases work; CI does not. `tools/local_verify.sh` reproduces the workflow
+  steps locally and `windows/build-release.ps1` builds the Windows packages on
+  the PC, but neither is an official Actions result and this document says so
+  wherever a count is quoted.
 - **No Windows machine was available here.** The Windows app, its Windows OCR,
   screen capture and local-network share are compiled but have not been run.
-  The installer script has not been compiled either; it is built by CI.
+  The installer script has not been compiled either; it is built by CI or by
+  `windows/build-release.ps1` on the Windows PC.
 - **No official integration exists.** There is no Call of War developer API.
 - **It cannot act in the game.** The publisher's terms forbid automated access,
   and no desktop or mobile OS lets one app drive another, so an approved order
