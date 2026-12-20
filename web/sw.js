@@ -5,7 +5,7 @@
 // name changes, the new shell is fetched and old caches are cleared. Campaign
 // data never passes through here: it lives in the browser's localStorage.
 
-const VERSION = "1.2.1";
+const VERSION = "1.3.0";
 const CACHE = `war-cabinet-${VERSION}`;
 const ASSETS = [
   "./",

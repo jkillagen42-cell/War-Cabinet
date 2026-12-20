@@ -32,5 +32,11 @@ SOURCES=(
   "$ROOT/tools/verify/ParityEmit.swift"
 )
 
-swiftc -O -parse-as-library -o "$BUILD_DIR/parity-emit" "${SOURCES[@]}"
+# Some hosts need the SDK path passed explicitly (swiftc otherwise looks for a
+# standard library matching the host's exact OS version, which an Xcode beta
+# may not carry), so fall back to xcrun's SDK path.
+if ! swiftc -O -parse-as-library -o "$BUILD_DIR/parity-emit" "${SOURCES[@]}"; then
+  SDK="$(xcrun --show-sdk-path)"
+  swiftc -sdk "$SDK" -O -parse-as-library -o "$BUILD_DIR/parity-emit" "${SOURCES[@]}"
+fi
 "$BUILD_DIR/parity-emit" "$ROOT/shared/unit-catalogue.txt" "$OUTPUT"
