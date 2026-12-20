@@ -28,6 +28,7 @@ const TABS = [
 
 const NAV_ITEMS = [
   ...TABS,
+  { id: "changes", label: "Change Review", glyph: "⇄" },
   { id: "map", label: "Strategic Map", glyph: "◇" },
   { id: "settings", label: "Settings", glyph: "⚙" },
   { id: "diagnostics", label: "Diagnostics", glyph: "⌁" },
@@ -371,7 +372,7 @@ function render() {
   const renderers = {
     command: commandView, cabinet: cabinetView, orders: ordersView,
     intel: intelView, combat: combatView, digest: digestView, settings: settingsView,
-    map: mapView, diagnostics: diagnosticsView,
+    map: mapView, diagnostics: diagnosticsView, changes: changesView,
   };
   view.append((renderers[ui.tab] ?? commandView)());
   renderRail(campaign);
@@ -750,6 +751,7 @@ function commandView() {
   fragment.append(h("h3", { class: "section-heading", text: "Reports" }),
     h("div", { class: "row-buttons" },
       h("button", { onclick: () => go("digest") }, "Campaign digest"),
+      h("button", { onclick: () => go("changes") }, "Change review"),
       h("button", { onclick: () => go("orders") }, "Order Centre"),
       h("button", { onclick: () => go("intel") }, "Intelligence"),
       h("button", { onclick: () => go("settings") }, "Settings & backups"),
@@ -2020,6 +2022,54 @@ function digestView() {
   return fragment;
 }
 
+// MARK: - Change review
+
+const CHANGE_GLYPHS = { province: "▦", army: "♟", record: "▤" };
+
+function changesView() {
+  const campaign = activeCampaign();
+  const review = engine.buildChangeReview(campaign);
+  const fragment = document.createDocumentFragment();
+
+  const latestLine = review.latestAt ? `Latest collection ${formatDate(review.latestAt)}` : "No collection on file";
+  const previousLine = review.previousAt ? `previous collection ${formatDate(review.previousAt)}` : "no earlier collection on file";
+  fragment.append(panel(campaign.name, "Change review", {
+    status: review.status === "ready" ? (review.changes.length ? "caution" : "sound") : "unknown",
+  },
+    h("div", { class: "tiny", text: `${latestLine} · ${previousLine}` }),
+    divider(),
+    h("div", { class: "figures" },
+      figure("Provinces changed", review.counts.provinces, "morale, owner, buildings", review.counts.provinces ? "caution" : null),
+      figure("Armies changed", review.counts.armies, "appeared, moved, vanished", review.counts.armies ? "caution" : null),
+      figure("Records added", review.counts.records, "added or superseded", review.counts.records ? "caution" : null)),
+    h("div", { class: "tiny", text: "Read-only. Compared only from the two collections the round holds; nothing here changes an observation or drafts an order." })));
+
+  if (review.status === "no-collection") {
+    fragment.append(emptyState("⇄", "No collection on file",
+      "Collect intelligence first. A change review compares the latest collection with the one before it."));
+    return fragment;
+  }
+  if (review.status === "one-collection") {
+    fragment.append(emptyState("⇄", "No earlier collection on file yet",
+      "Only one collection is on file for this round, so there is nothing to compare it with. The next collection will be reviewed against this one."));
+    return fragment;
+  }
+  if (review.changes.length === 0) {
+    fragment.append(emptyState("⇄", "Nothing changed between the two collections",
+      "Morale, ownership and buildings are as they were, no army appeared, moved or vanished, and no report was added or superseded."));
+    return fragment;
+  }
+
+  fragment.append(panel("Timeline", `${review.changes.length} change${review.changes.length === 1 ? "" : "s"}`, {},
+    review.changes.map((change) => h("div", { class: "row" },
+      h("span", { style: "color:var(--brass);width:18px", text: CHANGE_GLYPHS[change.kind] ?? "•" }),
+      h("div", { class: "grow" },
+        h("div", { class: "title" }, `${change.title} `, provenanceBadge(change.provenance)),
+        h("div", { class: "tiny", text: `${change.label} · ${change.detail}` }),
+        h("div", { class: "tiny", text: change.observedAt ? `Observed ${formatDate(change.observedAt)}` : "Observation time not on file" }))))));
+  return fragment;
+}
+
 // MARK: - Dedicated strategic map and diagnostics views
 
 function mapView() {
@@ -2756,7 +2806,8 @@ async function syncBackendAll() {
     }
   }
   if (campaigns.length === 0) { render(); return; }
-  store.campaigns = campaigns;
+  const stored = new Map(store.campaigns.map((campaign) => [campaign.id, campaign]));
+  store.campaigns = campaigns.map((campaign) => engine.carryPreviousCollection(stored.get(campaign.id), campaign));
   store.orders = orders;
   if (!store.campaigns.some((campaign) => campaign.id === store.activeCampaignId)) {
     store.activeCampaignId = store.campaigns[0]?.id ?? null;

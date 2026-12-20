@@ -662,6 +662,137 @@ section("Ranking, outcomes, digest and dossier");
   check(bare.totalUnits === 0 && bare.briefingAt === null && bare.findings.length === 0 && bare.openOrders.length === 0, "army dossier without units, orders or a briefing is honest");
 }
 
+// MARK: Change review
+
+section("Change review");
+{
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const round = makeCampaign("Home Front");
+  const none = engine.buildChangeReview(round);
+  check(none.status === "no-collection" && none.changes.length === 0
+    && none.counts.provinces === 0 && none.counts.armies === 0 && none.counts.records === 0,
+    "no collection on file leaves the change review empty and says so");
+
+  round.lastCollection = {
+    startedAt: "2026-12-20T05:50:00Z", endedAt: "2026-12-20T06:00:00Z",
+    framesRead: 3, framesUnreadable: 0, recordsCreated: 2, recordsUpdated: 1,
+  };
+  const single = engine.buildChangeReview(round);
+  check(single.status === "one-collection" && single.changes.length === 0 && single.previousAt === null,
+    "a single collection on file has nothing to compare against");
+
+  const previousAt = "2026-12-20T02:00:00Z";
+  const observedAt = "2026-12-20T07:30:00Z";
+  round.previousCollection = {
+    endedAt: previousAt,
+    provinces: [
+      { id: "p1", name: "Saxony", morale: 80, isOwned: true, buildings: [{ id: "b1", name: "Industry", level: 2, maxLevel: 5 }], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+      { id: "p2", name: "Bavaria", morale: 75, isOwned: true, buildings: [], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+      { id: "p3", name: "Bohemia", morale: 60, isOwned: false, buildings: [], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+    ],
+    armies: [
+      { id: "a1", name: "12th Army", owner: "France", provinceName: "Saxony", destination: null, arrivalAt: null, units: [{ id: "u1", unit: "Infantry", level: 2, count: 6 }], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+      { id: "a2", name: "3rd Corps", owner: "France", provinceName: "Bavaria", destination: null, arrivalAt: null, units: [], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+      { id: "a3", name: "Border Watch", owner: "Axis", provinceName: "Bohemia", destination: null, arrivalAt: null, units: [], provenance: "observed", observedAt: "2026-12-20T01:50:00Z" },
+    ],
+    intel: [
+      { id: "i1", subject: "Reims garrison", summary: "Two infantry divisions seen in the city.", isConfirmed: true, source: "directObservation", dayOfGame: 10, recordedAt: "2026-12-20T01:50:00Z" },
+      { id: "i2", subject: "Naval patrols", summary: "Destroyer sightings off the coast.", isConfirmed: false, source: "espionageReport", dayOfGame: 10, recordedAt: "2026-12-20T01:50:00Z" },
+    ],
+  };
+  round.provinces = [
+    { id: "p1", name: "Saxony", morale: 62, isOwned: true, buildings: [{ id: "b1", name: "Industry", level: 3, maxLevel: 5 }], provenance: "observed", observedAt },
+    { id: "p2", name: "Bavaria", morale: 75, isOwned: true, buildings: [], provenance: "observed", observedAt },
+    { id: "p3", name: "Bohemia", morale: 60, isOwned: true, buildings: [], provenance: "observed", observedAt },
+  ];
+  round.armies = [
+    { id: "a1", name: "12th Army", owner: "France", provinceName: "Bavaria", destination: "Bohemia", arrivalAt: null, units: [{ id: "u1", unit: "Infantry", level: 2, count: 6 }], provenance: "observed", observedAt },
+    { id: "a4", name: "Reserve Army", owner: "France", provinceName: "Saxony", destination: null, arrivalAt: null, units: [{ id: "u2", unit: "Militia", level: 1, count: 4 }], provenance: "estimated", observedAt },
+  ];
+  round.intel = [
+    { id: "i1", subject: "Reims garrison", summary: "Three infantry divisions seen in the city.", isConfirmed: true, source: "directObservation", dayOfGame: 10, recordedAt: observedAt },
+    { id: "i2", subject: "Naval patrols", summary: "Destroyer sightings off the coast.", isConfirmed: false, source: "espionageReport", dayOfGame: 10, recordedAt: "2026-12-20T01:50:00Z" },
+    { id: "i3", subject: "Airfield at Metz", summary: "Two interceptor wings at the airfield.", isConfirmed: false, source: "espionageReport", dayOfGame: 10, recordedAt: observedAt },
+  ];
+
+  const review = engine.buildChangeReview(round);
+  check(review.status === "ready" && review.round === "Home Front", "two collections on the round are compared");
+  check(review.latestAt === round.lastCollection.endedAt && review.previousAt === previousAt, "the review carries both collection times");
+  check(review.counts.provinces === 2 && review.provinceChanges.length === 2, "province morale, owner and building changes are counted once per province");
+  const saxony = review.provinceChanges.find((change) => change.title === "Saxony");
+  check(saxony && saxony.detail.includes("Morale 80% → 62%") && saxony.detail.includes("Industry L3") && saxony.provenance === "observed" && saxony.observedAt === observedAt,
+    "a province reports its morale and building changes with provenance and when it was observed");
+  const bohemia = review.provinceChanges.find((change) => change.title === "Bohemia");
+  check(bohemia && bohemia.detail.includes("Owner") && bohemia.detail.includes("not held") && bohemia.detail.includes("held"), "a province reports a change of owner");
+  check(!review.provinceChanges.some((change) => change.title === "Bavaria"), "a province that did not change is not listed");
+
+  check(review.counts.armies === 4 && review.armyChanges.length === 4, "armies that appeared, moved or vanished are counted");
+  check(review.armyChanges.find((change) => change.title === "Reserve Army")?.label === "Army appeared", "an army new to the latest collection is reported as appeared");
+  const moved = review.armyChanges.find((change) => change.title === "12th Army");
+  check(moved && moved.label === "Army moved" && moved.detail.includes("From Saxony to Bavaria") && moved.detail.includes("Bohemia"), "an army that moved is reported with where it went");
+  check(review.armyChanges.filter((change) => change.label === "Army vanished").map((change) => change.title).sort().join(", ") === "3rd Corps, Border Watch",
+    "an army missing from the latest collection is reported as vanished");
+  check(review.armyChanges.every((change) => change.provenance && change.observedAt), "every army change keeps its provenance and when it was observed");
+
+  check(review.counts.records === 2 && review.recordChanges.length === 2, "intelligence records added or superseded are counted");
+  const superseded = review.recordChanges.find((change) => change.title === "Reims garrison");
+  check(superseded && superseded.label === "Report superseded" && superseded.detail.includes("Two infantry divisions") && superseded.detail.includes("Three infantry divisions") && superseded.provenance === "observed",
+    "a report replaced by a newer one is reported as superseded");
+  const added = review.recordChanges.find((change) => change.title === "Airfield at Metz");
+  check(added && added.label === "Report added" && added.detail.includes("Two interceptor wings") && added.provenance === "estimated" && added.observedAt === observedAt,
+    "a report new to the latest collection is reported as added");
+  check(!review.recordChanges.some((change) => change.title === "Naval patrols"), "an unchanged report is not listed");
+
+  check(review.changes.length === 8, "the timeline lists every change once");
+  check(review.changes[0].at <= review.changes[review.changes.length - 1].at, "the timeline is in chronological order");
+  check(review.changes.slice(0, 2).every((change) => change.label === "Army vanished"), "changes are ordered by when they were observed");
+  check(review.changes.every((change) => change.kind && change.title && change.label && change.detail && change.provenance),
+    "every change names its kind, what it is about, what changed and its provenance");
+
+  const stored = makeCampaign("Home Front");
+  stored.id = round.id;
+  stored.lastCollection = round.previousCollection;
+  stored.provinces = round.previousCollection.provinces;
+  stored.armies = round.previousCollection.armies;
+  stored.intel = round.previousCollection.intel;
+  const incoming = makeCampaign("Home Front");
+  incoming.id = round.id;
+  incoming.lastCollection = round.lastCollection;
+  incoming.provinces = round.provinces;
+  const carried = engine.carryPreviousCollection(stored, incoming);
+  check(carried === incoming && incoming.previousCollection?.endedAt === previousAt
+    && incoming.previousCollection.provinces.length === 3 && incoming.previousCollection.armies.length === 3
+    && incoming.previousCollection.intel.length === 2,
+    "a new collection keeps the observations the round held at the one before it");
+
+  const sameStored = { ...stored, previousCollection: { endedAt: "2026-12-19T14:00:00Z", provinces: [], armies: [], intel: [] } };
+  const sameIncoming = { ...makeCampaign("Home Front"), id: round.id, lastCollection: stored.lastCollection };
+  engine.carryPreviousCollection(sameStored, sameIncoming);
+  check(sameIncoming.previousCollection?.endedAt === "2026-12-19T14:00:00Z",
+    "the same collection keeps the earlier one the round already holds");
+
+  const blank = makeCampaign("Home Front");
+  engine.carryPreviousCollection(stored, blank);
+  check(!blank.previousCollection, "a round with no collection on file keeps no earlier collection");
+
+  const emptyStored = makeCampaign("Home Front");
+  emptyStored.id = round.id;
+  emptyStored.lastCollection = stored.lastCollection;
+  const arriving = { ...makeCampaign("Home Front"), id: round.id, lastCollection: round.lastCollection };
+  engine.carryPreviousCollection(emptyStored, arriving);
+  check(!arriving.previousCollection, "a round that held no observations carries nothing forward");
+
+  check(appSource.includes("changes: changesView") && appSource.includes("engine.buildChangeReview(") && appSource.includes('go("changes")'),
+    "the Change Review screen is wired into the command centre");
+  check(appSource.includes("engine.carryPreviousCollection(") && appSource.includes("store.campaigns = campaigns.map("),
+    "each new collection keeps the one before it on the round");
+  check(appSource.includes("No earlier collection on file yet") && appSource.includes("Provinces changed")
+    && appSource.includes("Armies changed") && appSource.includes("Records added"),
+    "the review shows the three figures and says plainly when only one collection is on file");
+  check(appSource.includes("CHANGE_GLYPHS") && appSource.includes("provenanceBadge(change.provenance)"),
+    "each change carries an icon for its kind and a provenance badge");
+}
+
 // MARK: Backend client
 
 section("Backend client");

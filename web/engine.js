@@ -2513,3 +2513,194 @@ export function buildArmyDossier(army, orders, briefing = null) {
     briefingAt: briefing?.generatedAt ?? null,
   };
 }
+
+// MARK: - Change review
+
+const changeKey = (value) => String(value ?? "").trim().toLowerCase();
+
+function changeEntry(kind, id, title, label, detail, provenance, observedAt) {
+  const at = toMs(observedAt);
+  return {
+    kind,
+    id,
+    title: String(title ?? "").trim() || "Unnamed",
+    label,
+    detail,
+    provenance: provenance ?? "unreadable",
+    observedAt: observedAt ?? null,
+    at: Number.isFinite(at) ? at : null,
+  };
+}
+
+function buildingSummary(province) {
+  return (province?.buildings ?? [])
+    .map((building) => `${building.name} L${building.level}`)
+    .sort()
+    .join(", ");
+}
+
+function provinceChanges(previous, latest) {
+  const before = new Map();
+  for (const province of previous) {
+    const key = changeKey(province?.name);
+    if (key) before.set(key, province);
+  }
+  const changes = [];
+  for (const province of latest) {
+    const key = changeKey(province?.name);
+    const earlier = key ? before.get(key) : null;
+    if (!earlier) continue;
+    const parts = [];
+    const was = Number.isFinite(earlier.morale) ? Math.round(earlier.morale) : null;
+    const now = Number.isFinite(province.morale) ? Math.round(province.morale) : null;
+    if (was !== null && now !== null && was !== now) parts.push(`Morale ${was}% → ${now}%`);
+    if (Boolean(earlier.isOwned) !== Boolean(province.isOwned)) {
+      parts.push(`Owner: ${earlier.isOwned ? "held" : "not held"} → ${province.isOwned ? "held" : "not held"}`);
+    }
+    const buildingsWas = buildingSummary(earlier);
+    const buildingsNow = buildingSummary(province);
+    if (buildingsWas !== buildingsNow) {
+      parts.push(`Buildings: ${buildingsWas || "none"} → ${buildingsNow || "none"}`);
+    }
+    if (parts.length === 0) continue;
+    changes.push(changeEntry("province", province.id, province.name, "Province changed",
+      parts.join(" · "), province.provenance, province.observedAt));
+  }
+  return changes;
+}
+
+function armyChanges(previous, latest) {
+  const before = new Map();
+  for (const army of previous) {
+    const key = changeKey(army?.name);
+    if (key) before.set(key, army);
+  }
+  const changes = [];
+  const seen = new Set();
+  for (const army of latest) {
+    const key = changeKey(army?.name);
+    if (!key) continue;
+    seen.add(key);
+    const earlier = before.get(key);
+    if (!earlier) {
+      const units = (army.units ?? []).reduce((total, unit) => total + (Number(unit.count) || 0), 0);
+      changes.push(changeEntry("army", army.id, army.name, "Army appeared",
+        `${army.owner || "Owner not recorded"}${army.provinceName ? ` at ${army.provinceName}` : ""} · ${units} unit${units === 1 ? "" : "s"}`,
+        army.provenance, army.observedAt));
+      continue;
+    }
+    const parts = [];
+    if (changeKey(earlier.provinceName) !== changeKey(army.provinceName)) {
+      parts.push(`From ${earlier.provinceName || "unknown"} to ${army.provinceName || "unknown"}`);
+    }
+    if (changeKey(earlier.destination) !== changeKey(army.destination)) {
+      parts.push(`Heading ${army.destination || "nowhere recorded"}`);
+    }
+    if (parts.length === 0) continue;
+    changes.push(changeEntry("army", army.id, army.name, "Army moved",
+      parts.join(" · "), army.provenance, army.observedAt));
+  }
+  for (const army of previous) {
+    const key = changeKey(army?.name);
+    if (!key || seen.has(key)) continue;
+    changes.push(changeEntry("army", army.id, army.name, "Army vanished",
+      `Not in the latest collection${army.provinceName ? `; last seen at ${army.provinceName}` : ""}`,
+      army.provenance, army.observedAt));
+  }
+  return changes;
+}
+
+function recordChanges(previous, latest) {
+  const beforeKeys = new Set();
+  const beforeBySubject = new Map();
+  for (const record of previous) {
+    const subject = changeKey(record?.subject);
+    beforeKeys.add(`${subject}|${changeKey(record?.summary)}`);
+    if (!subject) continue;
+    const list = beforeBySubject.get(subject) ?? [];
+    list.push(record);
+    beforeBySubject.set(subject, list);
+  }
+  const changes = [];
+  for (const record of latest) {
+    const subject = changeKey(record?.subject);
+    if (beforeKeys.has(`${subject}|${changeKey(record?.summary)}`)) continue;
+    const earlier = beforeBySubject.get(subject) ?? [];
+    const provenance = record.isConfirmed ? "observed" : "estimated";
+    if (earlier.length > 0) {
+      const replaced = earlier.slice().sort((a, b) => toMs(b.recordedAt) - toMs(a.recordedAt))[0];
+      changes.push(changeEntry("record", record.id, record.subject, "Report superseded",
+        `Was: ${replaced.summary} · Now: ${record.summary}`, provenance, record.recordedAt));
+    } else {
+      changes.push(changeEntry("record", record.id, record.subject, "Report added",
+        record.summary, provenance, record.recordedAt));
+    }
+  }
+  return changes;
+}
+
+/**
+ * Compares the active round's latest collection with the one before it, using
+ * only the observations those two collections left on the round.
+ */
+export function buildChangeReview(campaign) {
+  const latest = campaign?.lastCollection ?? null;
+  const earlier = campaign?.previousCollection ?? null;
+  const latestAt = latest?.endedAt ?? null;
+  const previousAt = earlier?.endedAt ?? null;
+  const review = {
+    round: String(campaign?.name ?? ""),
+    latestAt,
+    previousAt,
+    status: latestAt === null ? "no-collection" : (previousAt === null ? "one-collection" : "ready"),
+    provinceChanges: [],
+    armyChanges: [],
+    recordChanges: [],
+    changes: [],
+    counts: { provinces: 0, armies: 0, records: 0 },
+  };
+  if (review.status !== "ready") return review;
+
+  const list = (value) => (Array.isArray(value) ? value : []);
+  review.provinceChanges = provinceChanges(list(earlier.provinces), list(campaign.provinces));
+  review.armyChanges = armyChanges(list(earlier.armies), list(campaign.armies));
+  review.recordChanges = recordChanges(list(earlier.intel), list(campaign.intel));
+  review.changes = [...review.provinceChanges, ...review.armyChanges, ...review.recordChanges]
+    .sort((a, b) => {
+      if (a.at === null && b.at === null) return a.title.localeCompare(b.title);
+      if (a.at === null) return 1;
+      if (b.at === null) return -1;
+      return a.at - b.at || a.title.localeCompare(b.title);
+    });
+  review.counts = {
+    provinces: review.provinceChanges.length,
+    armies: review.armyChanges.length,
+    records: review.recordChanges.length,
+  };
+  return review;
+}
+
+/**
+ * Keeps the observations a round held at its previous collection, so the Change
+ * Review has two collections to compare. Called with the stored round and the
+ * incoming one before the incoming replaces it.
+ */
+export function carryPreviousCollection(stored, incoming) {
+  if (!incoming || typeof incoming !== "object") return incoming;
+  const storedAt = stored?.lastCollection?.endedAt ?? null;
+  const incomingAt = incoming?.lastCollection?.endedAt ?? null;
+  if (!incomingAt) return incoming;
+  if (storedAt && storedAt !== incomingAt) {
+    const provinces = Array.isArray(stored.provinces) ? stored.provinces : [];
+    const armies = Array.isArray(stored.armies) ? stored.armies : [];
+    const intel = Array.isArray(stored.intel) ? stored.intel : [];
+    if (provinces.length + armies.length + intel.length > 0) {
+      incoming.previousCollection = { endedAt: storedAt, provinces, armies, intel };
+    }
+    return incoming;
+  }
+  if (!incoming.previousCollection && stored?.previousCollection) {
+    incoming.previousCollection = stored.previousCollection;
+  }
+  return incoming;
+}
