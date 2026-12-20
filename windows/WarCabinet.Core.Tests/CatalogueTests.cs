@@ -1,3 +1,4 @@
+using System.Globalization;
 using WarCabinet.Core;
 using Xunit;
 
@@ -43,17 +44,24 @@ public sealed class CatalogueTests
     [Fact]
     public void FullUnitRosterIsPresent()
     {
+        // The published unit roster, as agreed with the Swift side in
+        // shared/unit-catalogue.txt. It is checked both ways: a name the
+        // catalogue does not know would never resolve, and a unit the roster
+        // does not list is a unit the cabinet does not advise on.
         var expected = new[]
         {
-            "Militia", "Infantry", "Motorized Infantry", "Mechanized Infantry",
-            "Commandos", "Paratroopers", "Anti Tank", "Artillery", "SP Artillery",
-            "Anti Air", "SP Anti Air", "Armored Car", "Light Tank", "Medium Tank",
-            "Heavy Tank", "Tank Destroyer", "Interceptor", "Tactical Bomber",
-            "Attack Bomber", "Strategic Bomber", "Naval Bomber", "Destroyer",
-            "Submarine", "Cruiser", "Battleship", "Aircraft Carrier", "Transport Ship",
-            "Rocket Artillery", "SP Rocket Artillery", "Railroad Gun", "Flying Bomb",
-            "Rocket", "Rocket Fighter", "Nuclear Bomber", "Nuclear Rocket",
+            "Commandos", "Infantry", "Marines", "Mechanized Infantry",
+            "Militia", "Motorized Infantry", "Sniper", "Anti Air",
+            "Anti Tank", "Artillery", "SP Anti Air", "SP Artillery",
+            "Amphibious Tank", "Armored Car", "Flame Tank", "Heavy Tank",
+            "Light Tank", "Medium Tank", "Tank Destroyer", "Attack Bomber",
+            "Interceptor", "Naval Bomber", "Strategic Bomber", "Tactical Bomber",
+            "Aircraft Carrier", "Battleship", "Cruiser", "Destroyer",
+            "Submarine", "Transport Ship", "Flying Bomb", "Nuclear Bomber",
+            "Nuclear Rocket", "Railroad Gun", "Rocket", "Rocket Artillery",
+            "Rocket Fighter", "SP Rocket Artillery",
         };
+        Assert.Equal(expected.Length, _catalogue.UnitNames.Count);
         foreach (var name in expected)
             Assert.Contains(name, _catalogue.UnitNames);
     }
@@ -157,6 +165,27 @@ public sealed class CatalogueTests
     [Fact]
     public void DoctrineModifiersApplyToAllFour()
     {
+        // Axis and Pan-Asian move Infantry hitpoints or terrain, Comintern
+        // moves its production time and terrain. Which figure a doctrine moves
+        // is the wiki's business; that the table reaches the catalogue for all
+        // four, and that Allies — the transcribed base — is left exactly as it
+        // is, is what this checks.
+        static string Figures(UnitRecord record) => string.Join("|", new[]
+        {
+            $"hitpoints={record.Hitpoints.ToString("R", CultureInfo.InvariantCulture)}",
+            $"damage={record.AverageDamage.ToString("R", CultureInfo.InvariantCulture)}",
+            $"seconds={record.Production.MinTimeInSeconds.ToString("R", CultureInfo.InvariantCulture)}",
+            string.Join(",", record.Production.Costs
+                .OrderBy(cost => cost.Key)
+                .Select(cost => $"{cost.Key}={cost.Value.ToString("R", CultureInfo.InvariantCulture)}")),
+            string.Join(",", ArmorClassInfo.All.Select(armor =>
+                $"{armor}={record.Combat.AttackAgainst(armor).ToString("R", CultureInfo.InvariantCulture)}"
+                + $"/{record.Combat.DefenseAgainst(armor).ToString("R", CultureInfo.InvariantCulture)}")),
+            string.Join(",", record.Terrain
+                .OrderBy(effect => effect.Key)
+                .Select(effect => $"{effect.Key}={effect.Value}")),
+        });
+
         var baseRecord = _catalogue.Resolve("Infantry", 3, Doctrine.Allies).RecordOrNull;
         Assert.NotNull(baseRecord);
 
@@ -165,9 +194,9 @@ public sealed class CatalogueTests
             var variant = _catalogue.Resolve("Infantry", 3, doctrine).RecordOrNull;
             Assert.NotNull(variant);
             if (doctrine == Doctrine.Allies)
-                Assert.Equal(baseRecord!.Hitpoints, variant!.Hitpoints);
+                Assert.Equal(Figures(baseRecord!), Figures(variant!));
             else
-                Assert.NotEqual(baseRecord!.Hitpoints, variant!.Hitpoints);
+                Assert.NotEqual(Figures(baseRecord!), Figures(variant!));
         }
     }
 

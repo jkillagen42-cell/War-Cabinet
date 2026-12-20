@@ -24,21 +24,24 @@ struct CatalogueTests {
     }
 
     @Test func catalogueCoversTheFullUnitList() {
-        // The published unit roster. A unit missing here means a recommendation
-        // the app cannot make.
-        let expected = [
-            "Militia", "Infantry", "Motorized Infantry", "Mechanized Infantry",
-            "Commandos", "Paratroopers", "Anti Tank", "Artillery", "SP Artillery",
-            "Anti Air", "SP Anti Air", "Armored Car", "Light Tank", "Medium Tank",
-            "Heavy Tank", "Tank Destroyer", "Interceptor", "Tactical Bomber",
-            "Attack Bomber", "Strategic Bomber", "Naval Bomber", "Destroyer",
-            "Submarine", "Cruiser", "Battleship", "Aircraft Carrier", "Transport Ship",
-            "Rocket Artillery", "SP Rocket Artillery", "Railroad Gun", "Flying Bomb",
-            "Rocket", "Rocket Fighter", "Nuclear Bomber", "Nuclear Rocket",
+        // The published unit roster, as agreed with the C# side in
+        // shared/unit-catalogue.txt. A unit missing here means a recommendation
+        // the app cannot make, and a name the catalogue does not know is one it
+        // can never resolve.
+        let expected: Set<String> = [
+            "Commandos", "Infantry", "Marines", "Mechanized Infantry",
+            "Militia", "Motorized Infantry", "Sniper", "Anti Air",
+            "Anti Tank", "Artillery", "SP Anti Air", "SP Artillery",
+            "Amphibious Tank", "Armored Car", "Flame Tank", "Heavy Tank",
+            "Light Tank", "Medium Tank", "Tank Destroyer", "Attack Bomber",
+            "Interceptor", "Naval Bomber", "Strategic Bomber", "Tactical Bomber",
+            "Aircraft Carrier", "Battleship", "Cruiser", "Destroyer",
+            "Submarine", "Transport Ship", "Flying Bomb", "Nuclear Bomber",
+            "Nuclear Rocket", "Railroad Gun", "Rocket", "Rocket Artillery",
+            "Rocket Fighter", "SP Rocket Artillery",
         ]
-        for name in expected {
-            #expect(catalogue.unitNames.contains(name), "Missing unit: \(name)")
-        }
+        #expect(Set(catalogue.unitNames) == expected,
+                "Roster differs: \(Set(catalogue.unitNames).symmetricDifference(expected))")
     }
 
     @Test func everyUnitResolvesForEveryLevelAndDoctrine() {
@@ -144,6 +147,29 @@ struct CatalogueTests {
     }
 
     @Test func doctrineModifiersApplyToAllFour() {
+        // Axis and Pan-Asian move Infantry hitpoints or terrain, Comintern
+        // moves its production time and terrain. Which figure a doctrine moves
+        // is the wiki's business; that the table reaches the catalogue for all
+        // four, and that Allies — the transcribed base — is left exactly as it
+        // is, is what this checks.
+        func figures(_ record: UnitRecord) -> String {
+            var parts = [
+                "hitpoints=\(record.hitpoints)",
+                "damage=\(record.averageDamage)",
+                "seconds=\(record.production.minTimeInSeconds)",
+            ]
+            for resource in ResourceType.allCases {
+                parts.append("cost \(resource.rawValue)=\(record.production.cost(resource))")
+            }
+            for armor in ArmorClass.allCases {
+                parts.append("armor \(armor.rawValue)=\(record.combat.attack(against: armor))/\(record.combat.defense(against: armor))")
+            }
+            for terrain in Terrain.allCases.sorted(by: { $0.rawValue < $1.rawValue }) {
+                parts.append("terrain \(terrain.rawValue)=\(record.terrain[terrain].map { "\($0)" } ?? "none")")
+            }
+            return parts.joined(separator: "|")
+        }
+
         for doctrine in Doctrine.allCases {
             guard let base = catalogue.resolve(unit: "Infantry", level: 3, doctrine: .allies).record,
                   let variant = catalogue.resolve(unit: "Infantry", level: 3, doctrine: doctrine).record else {
@@ -151,10 +177,10 @@ struct CatalogueTests {
                 continue
             }
             if doctrine == .allies {
-                #expect(variant.hitpoints == base.hitpoints)
+                #expect(figures(variant) == figures(base))
             } else {
-                #expect(variant.hitpoints != base.hitpoints,
-                        "\(doctrine) should modify Infantry hitpoints")
+                #expect(figures(variant) != figures(base),
+                        "\(doctrine) left Infantry L3 unchanged")
             }
         }
     }
