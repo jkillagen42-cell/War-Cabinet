@@ -80,7 +80,15 @@ Settings → Backend Dependencies shows the same state from the app.
   operation times; shows the detected game window, recognition results, saved
   intelligence counts, database schema/size/backups, dependencies and errors. It
   reads `GET /v1/campaigns/{uid}/diagnostics`; the data comes from the running
-  backend only.
+  backend only. **Export diagnostics** writes one JSON file (backend/API
+  versions, selected window, capture and LiveRecon state, OCR availability,
+  database details, recent errors and timings) with credentials omitted and
+  local paths redacted unless the opt-in checkbox is ticked.
+- **First run:** the Command screen begins with a four-step check — backend
+  (start/connect/stop), Call of War window (detect/list), campaign (create or
+  import) and passive monitoring — that shows each step's real state and a
+  status line for captured, analysed and rejected frames. Dismissing it keeps
+  the app in normal use.
 - **SQLite and live reliability:** connections use WAL, `synchronous=NORMAL` and
   a 15-second busy timeout; backups use SQLite's online backup API after a WAL
   checkpoint. Snapshots use cached geography instead of re-syncing every intel

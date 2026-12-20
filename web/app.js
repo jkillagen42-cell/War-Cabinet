@@ -8,6 +8,7 @@ import * as engine from "./engine.js";
 import { connectFromHost } from "./backend.js";
 import { native } from "./native.js";
 import { createInterchangeDocument, parseCampaignImport } from "./interchange.js";
+import { buildDiagnosticsExport, diagnosticsFilename } from "./diagnostics.js";
 
 const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
@@ -65,6 +66,8 @@ const ui = {
     chatBusy: false, layout: null, campaignCount: 0, cycle: null, clock: null,
     cycleAt: null,
     diagnostics: null, diagnosticsAt: null, diagnosticsBusy: false,
+  diagnosticsIncludePaths: false,
+  firstRunOpen: true,
     collection: null, collectionAt: null, collectionBusy: false, missing: null,
     missingOpen: false, analysis: null, analysisAt: null, analysisBusy: false,
     analysisApplied: null,
@@ -375,12 +378,158 @@ function render() {
 
 // MARK: - Onboarding and new rounds
 
+const FIRST_RUN_KEY = "warCabinet.firstRun.done";
+
+function firstRunDismissed() {
+  try { return localStorage.getItem(FIRST_RUN_KEY) === "1"; } catch { return false; }
+}
+
+function dismissFirstRun() {
+  ui.firstRunOpen = false;
+  try { localStorage.setItem(FIRST_RUN_KEY, "1"); } catch {}
+  render();
+}
+
+/** Shared step for the first-run flow: one plain label, state and action. */
+function setupStep(number, title, state, detail, action) {
+  const tone = state === "done" ? "sound" : state === "fail" ? "critical" : state === "waiting" ? "caution" : "unknown";
+  const badgeClass = tone === "sound" ? "sound" : tone === "critical" ? "critical" : tone === "caution" ? "caution" : "unknown";
+  return h("div", { class: "setup-step" },
+    h("div", { class: "setup-number", text: String(number) }),
+    h("div", { class: "grow" },
+      h("div", { class: "setup-title", text: title }),
+      h("div", { class: "tiny", text: detail })),
+    h("span", { class: `badge ${badgeClass}`, text: String(state).toUpperCase() }),
+    action || null);
+}
+
+/**
+ * First-run flow: backend → game window → campaign → passive monitoring.
+ * Every step reports what is actually known; a missing step says so and offers
+ * the same button the full screens use rather than pretending it passed.
+ */
+function firstRunView() {
+  const campaign = activeCampaign();
+  const connected = isBackendConnected();
+  const health = ui.backend.health || {};
+  const workspace = ui.backend.workspace || {};
+  const gameWindow = workspace.window || null;
+  const live = ui.backend.live || {};
+  const diagnostics = ui.backend.diagnostics || {};
+  const capture = diagnostics.capture || {};
+  const environment = ui.environment.info || {};
+  const desktop = native.hasNativeHost;
+
+  const backendState = connected ? "done" : ui.backend.status === "error" ? "fail" : "pending";
+  const backendDetail = connected
+    ? `Python ${health.version || "?"} · API ${health.apiVersion || "?"} · schema ${health.schema ?? "?"} · loopback only.`
+    : (ui.backend.error || (desktop
+      ? "Not connected. Start the Python backend or connect to the existing one."
+      : "The Python backend runs beside the Windows 11 desktop app. In the browser PWA the offline engine is used instead."));
+  const backendAction = desktop
+    ? (!connected
+      ? h("div", { class: "row-buttons" },
+        h("button", { class: "primary", disabled: ui.backend.busy, onclick: () => connectBackend(true) }, ui.backend.busy ? "Starting…" : "Start backend"),
+        h("button", { class: "quiet", disabled: ui.backend.busy, onclick: () => connectBackend(false) }, "Connect"))
+      : h("button", { class: "quiet", onclick: () => stopPythonBackend() }, "Stop backend"))
+    : (!connected && ui.backend.status !== "offline"
+      ? h("button", { class: "quiet", onclick: () => connectBackend(false) }, "Connect")
+      : null);
+
+  const windowState = gameWindow ? "done" : connected ? "waiting" : "pending";
+  const windowDetail = gameWindow
+    ? `${gameWindow.title || "Selected window"}${gameWindow.process ? ` · ${gameWindow.process}` : ""} — passive capture of the client area only.`
+    : connected
+      ? (workspace.message || "No Call of War window detected yet. Open the game, or press Detect window.")
+      : "Connect the backend first; window detection and passive capture run there.";
+  const windowAction = connected
+    ? h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: () => backendDetectWindow() }, gameWindow ? "Detect again" : "Detect window"),
+      h("button", { class: "quiet", onclick: () => backendListWindows() }, "List windows"))
+    : null;
+
+  const campaignState = campaign ? "done" : "pending";
+  const campaignDetail = campaign
+    ? `${campaign.name}${connected ? " in the Python backend" : " in this device's local store"}.`
+    : connected
+      ? "Create a round below or import a native War Cabinet interchange file."
+      : "Create a round below or import a native War Cabinet interchange file. It is kept on this device.";
+  const campaignAction = h("div", { class: "row-buttons" },
+    h("button", { class: "brass", onclick: () => go("settings") }, "Import / export"),
+    campaign ? null : h("button", { class: "quiet", onclick: () => { document.getElementById("new-round-form")?.scrollIntoView?.(); } }, "Create below"));
+
+  const monitoringState = live.running
+    ? (live.state === "paused" ? "waiting" : "done")
+    : (campaign && gameWindow && connected ? "pending" : "pending");
+  const captureText = (capture.captures ?? capture.framesSeen ?? live.frames_captured ?? live.frames_seen ?? 0);
+  const analyzedText = (capture.analyzed ?? live.analyzed ?? 0);
+  const unreadableText = (capture.unreadable ?? live.unreadable ?? 0);
+  const monitoringDetail = live.running
+    ? `LiveRecon ${live.state || "observing"} · ${captureText} frame(s) captured · ${analyzedText} analysed · ${unreadableText} unreadable.`
+    : (connected && campaign && gameWindow
+      ? "Live monitoring is off. Start it to read the visible game panels passively."
+      : "Start passive monitoring once the backend, game window and a round are ready.");
+  const monitoringAction = connected
+    ? h("button", { class: live.running && live.state !== "paused" ? "quiet" : "green", onclick: toggleLiveMonitoring }, liveControlLabel(live))
+    : null;
+
+  const steps = [
+    setupStep(1, "Backend", backendState, backendDetail, backendAction),
+    setupStep(2, "Call of War window", windowState, windowDetail, windowAction),
+    setupStep(3, "Campaign", campaignState, campaignDetail, campaignAction),
+    setupStep(4, "Passive monitoring", monitoringState, monitoringDetail, monitoringAction),
+  ];
+  const allDone = backendState === "done" && windowState === "done" && campaignState === "done"
+    && Boolean(live.running) && live.state !== "paused";
+
+  const status = lastRunStatusLine();
+  const children = [
+    h("div", { class: "small secondary", text: "A short first-run check: start or verify the backend, pick the Call of War window, open a round and start passive monitoring. Every step reports its real state; nothing here clicks, types or reads game memory." }),
+    ...steps,
+    status ? h("div", { class: "tiny", text: status }) : null,
+    divider(),
+    h("div", { class: "row-buttons" },
+      connected ? h("button", { class: "quiet", onclick: () => go("diagnostics") }, "Open diagnostics") : null,
+      desktop ? h("button", { class: "quiet", onclick: () => checkEnvironment().then(() => installEnvironment()) }, "Check / install dependencies") : null,
+      h("button", { class: "quiet", onclick: dismissFirstRun }, "Done")),
+    environment.note ? h("div", { class: "tiny", style: "color:var(--signal-amber)", text: environment.note }) : null,
+  ];
+  if (!native.hasNativeHost) {
+    children.push(h("div", { class: "tiny", text: "The browser PWA keeps rounds in localStorage and uses the offline engine; export a round to carry it to the desktop app." }));
+  }
+  return panel("First Run", "Getting started", { status: allDone ? "sound" : connected ? "caution" : "unknown" }, ...children);
+}
+
+/** One plain line about what happened to the last captured frame. */
+function lastRunStatusLine() {
+  const diagnostics = ui.backend.diagnostics || {};
+  const capture = diagnostics.capture || {};
+  const live = ui.backend.live || {};
+  const parts = [];
+  const captured = capture.captures ?? capture.framesSeen ?? live.frames_captured ?? live.frames_seen ?? 0;
+  const analyzed = capture.analyzed ?? live.analyzed ?? 0;
+  const unreadable = capture.unreadable ?? live.unreadable ?? 0;
+  if (live.running || captured > 0) {
+    parts.push(`${captured} captured`);
+    parts.push(`${analyzed} analyzed`);
+    parts.push(`${unreadable} rejected unreadable`);
+  }
+  if (capture.lastSuccess) parts.push(String(capture.lastSuccess));
+  else if (capture.lastObservation) parts.push(String(capture.lastObservation));
+  else if (live.last_observation) parts.push(String(live.last_observation));
+  else if (live.lastError) parts.push(String(live.lastError));
+  return parts.length ? `Last status: ${parts.join(" · ")}` : "";
+}
+
 function onboardingView() {
-  return h("div", { class: "panel" },
+  const fragment = document.createDocumentFragment();
+  if (ui.firstRunOpen && !firstRunDismissed()) fragment.append(firstRunView());
+  fragment.append(h("div", { class: "panel", id: "new-round-form" },
     h("div", { class: "overline", text: "Opening" }),
     h("h2", { text: "War Cabinet" }),
     h("p", { class: "small secondary", text: "A strategic command centre for Call of War. It reads what you show it, advises, and hands you a checklist — it never acts in the game on its own." }),
-    newRoundForm());
+    newRoundForm()));
+  return fragment;
 }
 
 function newRoundForm() {
@@ -536,6 +685,8 @@ function commandView() {
   const critical = provinces.filter((province) => typeof province.morale === "number" && province.morale < engine.StrategyRules.criticalMorale);
 
   const fragment = document.createDocumentFragment();
+
+  if (ui.firstRunOpen && !firstRunDismissed()) fragment.append(firstRunView());
 
   if (isBackendConnected()) {
     fragment.append(collectionControlPanel(campaign));
@@ -804,6 +955,46 @@ function confidenceLabel(confidence) {
 
 // MARK: - Orders
 
+function newOrderForm() {
+  const titleInput = h("input", { type: "text", placeholder: "e.g. Fortify the eastern border", "aria-label": "Order title" });
+  const objectiveInput = h("input", { type: "text", placeholder: "What should be done, and where", "aria-label": "Order objective" });
+  let department = "Chief of Staff";
+  const departmentSelect = selectFrom(engine.DEPARTMENTS, department, (value) => { department = value; });
+  return panel("Draft an Order", "Supreme Commander · advisory only", {},
+    h("div", { class: "small secondary", text: "An order is advice for you: nothing here moves a unit until you approve it, and even then you carry it out yourself in the game." }),
+    h("label", { class: "field" }, "Title", titleInput),
+    h("label", { class: "field" }, "Objective", objectiveInput),
+    h("label", { class: "field" }, "Department", departmentSelect),
+    h("button", {
+      class: "brass", onclick: () => {
+        const title = titleInput.value.trim();
+        if (!title) { toast("Give the order a title."); return; }
+        const objective = objectiveInput.value.trim() || title;
+        const draft = {
+          id: engine.newId(),
+          campaignID: activeCampaign()?.id ?? null,
+          dedupeKey: `manual.${title.toLowerCase().replace(/[^a-z0-9]+/g, ".").slice(0, 60)}.${Date.now()}`,
+          title, department, objective, affectedTargets: [], requiredResources: {},
+          estimatedMinutes: 0, expectedBenefit: "", risk: "", confidence: 0.5,
+          reasoning: "Written by the Supreme Commander.", evidence: [], status: "Pending",
+          createdAt: new Date().toISOString(), expiresAt: null, decidedAt: null,
+          commanderNote: null, guidedSteps: [], completedAt: null, failureReason: null, outcome: null,
+        };
+        if (isBackendConnected()) {
+          const client = ui.backend.client;
+          const campaign = activeCampaign();
+          if (!client || !campaign) return;
+          backendAction(() => client.createOrder(campaign.id, draft), "Order drafted. It waits for your decision.")
+            .then((result) => { if (result?.order) { setOrders([result.order, ...activeOrders()]); saveStore(); render(); } });
+          return;
+        }
+        setOrders([draft, ...activeOrders()]);
+        persistAndRender();
+        toast("Order drafted. It waits for your decision.");
+      },
+    }, "Add Order"));
+}
+
 function ordersView() {
   const fragment = document.createDocumentFragment();
   const orders = activeOrders();
@@ -812,6 +1003,7 @@ function ordersView() {
     if (order) { fragment.append(orderDetailView(order)); return fragment; }
     ui.orderDetailId = null;
   }
+  fragment.append(newOrderForm());
   if (orders.length === 0) {
     fragment.append(emptyState("☰", "No orders on file",
       isBackendConnected()
@@ -1878,6 +2070,44 @@ function mapView() {
     h("div", { class: "tiny", text: "Province cards are grouped by ownership and provenance, not invented map coordinates." }),
     board));
   return fragment;
+}
+
+function exportDiagnostics() {
+  const app = {
+    version: APP_VERSION,
+    platform: native.hasNativeHost ? "windows-desktop" : "web",
+    rulesVersion: engine.RULES_VERSION,
+  };
+  const payload = buildDiagnosticsExport({
+    app,
+    nativeInfo: ui.nativeInfo || null,
+    capturedAt: new Date(),
+    health: ui.backend.health || {},
+    backend: {
+      connected: isBackendConnected(),
+      status: ui.backend.status,
+      error: ui.backend.error || "",
+    },
+    workspace: ui.backend.workspace || {},
+    live: ui.backend.live || {},
+    diagnostics: ui.backend.diagnostics || {},
+    windowsOcr: native.hasNativeHost ? Boolean(ui.environment.info) : null,
+  }, { includePaths: ui.diagnosticsIncludePaths });
+  const json = JSON.stringify(payload, null, 2);
+  const filename = diagnosticsFilename();
+  if (native.hasNativeHost) {
+    native.exportText(filename, json).then((saved) => toast(saved ? "Diagnostics exported." : "Diagnostics export cancelled."))
+      .catch((error) => toast(String(error.message || error)));
+    return;
+  }
+  const blob = new Blob([json], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = h("a", { href: url, download: filename });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast("Diagnostics exported.");
 }
 
 function diagnosticsView() {
@@ -3062,17 +3292,35 @@ function bytesLabel(value) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function diagnosticsExportControls() {
+  const includePathsBox = h("input", {
+    type: "checkbox", checked: ui.diagnosticsIncludePaths,
+    onchange: (event) => { ui.diagnosticsIncludePaths = event.target.checked; },
+  });
+  return [
+    divider(),
+    h("div", { class: "overline", text: "Export diagnostics" }),
+    h("div", { class: "tiny", text: "Writes one JSON file with the backend and API versions, selected window, capture and LiveRecon state, OCR availability, database details, recent errors and timing data. Tokens and credentials are never included." }),
+    h("label", { class: "checkline" }, includePathsBox, "Include local folder paths in the export"),
+    h("div", { class: "row-buttons" },
+      h("button", { class: "brass", onclick: exportDiagnostics }, "Export diagnostics"),
+      h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh diagnostics"),
+      h("button", { class: "quiet", onclick: () => { ui.tab = "settings"; render(); } }, "Update Center")),
+  ];
+}
+
 function diagnosticsPanel() {
   const connected = isBackendConnected();
   const diag = ui.backend.diagnostics;
   const children = [];
   if (!connected && !diag) {
     children.push(h("div", { class: "small muted", text: "Connect the Python backend to see live capture, recognition, database and advisor diagnostics." }));
+    children.push(...diagnosticsExportControls());
     return panel("Diagnostics", "Not connected", { status: "unknown" }, ...children);
   }
   if (!diag) {
     children.push(h("div", { class: "small muted", text: "No diagnostics have been read yet." }));
-    children.push(h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh diagnostics"));
+    children.push(...diagnosticsExportControls());
     return panel("Diagnostics", "Live system", { status: "unknown" }, ...children);
   }
   const capture = diag.capture || {};
@@ -3158,9 +3406,7 @@ function diagnosticsPanel() {
   } else {
     children.push(h("div", { class: "tiny", text: "No error reported." }));
   }
-  children.push(h("div", { class: "row-buttons" },
-    h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh diagnostics"),
-    h("button", { class: "quiet", onclick: () => { ui.tab = "settings"; render(); } }, "Update Center")));
+  children.push(...diagnosticsExportControls());
   return panel("Diagnostics", "Live system", { status: errors.length || ui.backend.error ? "caution" : "sound" }, ...children);
 }
 

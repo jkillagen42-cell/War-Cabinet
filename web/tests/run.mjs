@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as engine from "../engine.js";
 import { createInterchangeDocument, parseCampaignImport } from "../interchange.js";
+import { buildDiagnosticsExport, diagnosticsFilename } from "../diagnostics.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -168,6 +169,72 @@ section("Campaign interchange");
   const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
   check(appSource.includes('from "./interchange.js"') && sw.includes("./interchange.js"), "the app imports and service worker precaches interchange support");
   check(appSource.includes("createInterchangeDocument(campaign, activeOrders())") && appSource.includes("parseCampaignImport(text)"), "the active round export and native/legacy import are wired into the app");
+}
+
+// MARK: Diagnostics export and first-run flow
+
+section("Diagnostics export and first-run flow");
+{
+  const diagnostics = buildDiagnosticsExport({
+    app: { version: "1.2.1", platform: "windows-desktop", rulesVersion: "cow-1.0" },
+    nativeInfo: { version: "1.2.1", dataFolder: "C:\\Users\\player\\AppData\\Local\\WarCabinet\\Desktop" },
+    capturedAt: new Date("2026-01-02T03:04:05Z"),
+    health: {
+      version: "0.2.1", apiVersion: "0.1.0", schema: 11, dataFolder: "C:\\Users\\player\\AppData\\Local\\LocalWarCabinet",
+      ruleset: { id: "cow-2.0-2026.12" }, token: "secret-token-value",
+    },
+    backend: { connected: true, status: "connected", error: "token=abc123 exploded at C:\\Users\\player\\secret" },
+    workspace: { state: "attached", window: { title: "Call of War", process: "chrome.exe" } },
+    live: { running: true, state: "observing", session: "s1", captures: 7, analyzed: 5, unreadable: 1, queue_depth: 2 },
+    diagnostics: {
+      capture: { method: "client area", captures: 7, framesSeen: 8, analyzed: 5, unreadable: 1, duplicates: 2, captureErrors: 0 },
+      counts: { intel: 12, orders: 3, provinces: 4 },
+      database: { schema: 11, sizeBytes: 2048, backups: 2, folder: "C:\\Users\\player\\AppData\\Local\\LocalWarCabinet" },
+      dependencies: { pillow: true, pytesseract: true, tesseractFound: true, tesseractPath: "C:\\Program Files\\Tesseract-OCR\\tesseract.exe" },
+      timings: { ocr: { ocrAverageMs: 120 }, api: { averageMs: 3.5 }, database: { averageMs: 1.2 } },
+      errors: ["X-LWC-Token: topsecret failed", "Bearer abc.def.ghi could not connect"],
+    },
+  });
+  check(diagnostics.schemaVersion === 1 && diagnostics.exportedAt === "2026-01-02T03:04:05Z", "diagnostics export has a version and timestamp");
+  check(diagnostics.backend.version === "0.2.1" && diagnostics.backend.apiVersion === "0.1.0"
+    && diagnostics.backend.ruleset === "cow-2.0-2026.12", "diagnostics carry backend, API and ruleset versions");
+  check(diagnostics.window.selected && diagnostics.window.title === "Call of War"
+    && diagnostics.capture.captures === 7 && diagnostics.capture.analyzed === 5
+    && diagnostics.liveRecon.running && diagnostics.liveRecon.queueDepth === 2, "diagnostics carry the selected window, capture and LiveRecon state");
+  check(diagnostics.ocr.pillow && diagnostics.ocr.pytesseract && diagnostics.ocr.tesseractFound, "diagnostics record OCR availability");
+  check(diagnostics.database.schema === 11 && diagnostics.database.sizeBytes === 2048
+    && diagnostics.timings.ocr.ocrAverageMs === 120 && diagnostics.timings.api.averageMs === 3.5, "diagnostics carry database details and timing data");
+  const text = JSON.stringify(diagnostics);
+  check(!text.includes("topsecret") && !text.includes("abc123") && !text.includes("secret-token-value")
+    && !text.includes("<redacted>\\") && !/C:\\\\Users/.test(text) && !text.includes("Program Files"),
+    "diagnostics omit tokens, credentials and local paths by default");
+  check(diagnostics.errors.length === 2 && diagnostics.errors.every((item) => item.includes("redacted")),
+    "diagnostic errors redact tokens and paths without removing the finding");
+  const withPaths = buildDiagnosticsExport({
+    health: { version: "0.2.1", apiVersion: "0.1.0", dataFolder: "C:\\Users\\player\\LocalWarCabinet" },
+    diagnostics: { database: { folder: "C:\\Users\\player\\LocalWarCabinet" } },
+  }, { includePaths: true });
+  check(withPaths.backend.dataFolder === "C:\\Users\\player\\LocalWarCabinet"
+    && withPaths.database.path === "C:\\Users\\player\\LocalWarCabinet" && withPaths.includeLocalPaths === true,
+    "local paths are included only when explicitly requested");
+  check(diagnosticsFilename(new Date("2026-01-02T03:04:05Z")) === "war-cabinet-diagnostics-2026-01-02.json",
+    "diagnostics export has a dated filename");
+}
+{
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const webWorkflow = fs.readFileSync(path.join(root, "../.github/workflows/web.yml"), "utf8");
+  const desktopWorkflow = fs.readFileSync(path.join(root, "../.github/workflows/desktop.yml"), "utf8");
+  check(sw.includes("./diagnostics.js") && appSource.includes('from "./diagnostics.js"'), "the app imports and service worker precaches diagnostics export");
+  check(appSource.includes("Export diagnostics") && appSource.includes("Include local folder paths in the export")
+    && appSource.includes("buildDiagnosticsExport"), "diagnostics can be exported from the Diagnostics view with paths opt-in");
+  check(appSource.includes("function firstRunView") && appSource.includes("First Run")
+    && appSource.includes("Start backend") && appSource.includes("Detect window")
+    && appSource.includes("Passive monitoring") && appSource.includes("warCabinet.firstRun.done"),
+    "first-run flow covers backend, window, campaign and passive monitoring");
+  check(appSource.includes("function lastRunStatusLine") && appSource.includes("rejected unreadable"),
+    "first-run flow shows a status line for captured, analysed and rejected frames");
+  check(webWorkflow.includes("node --check web/diagnostics.js") && desktopWorkflow.includes("node --check web/diagnostics.js"),
+    "CI parse-checks the diagnostics module");
 }
 
 // MARK: Catalogue
