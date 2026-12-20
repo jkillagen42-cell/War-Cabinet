@@ -1,9 +1,10 @@
-# War Cabinet Desktop 1.3.0 — release preparation
+# War Cabinet Desktop 1.3.0 — release record
 
-This release carries everything committed through `9984434` on `main` of the
-private repository `jkillagen42-cell/War-Cabinet`. It is a **new version**, not a
-replacement: the published `1.2.1` release and the public `1.0.1` mirror stay
-exactly as they are.
+This release carries everything committed through `edc487e` on `main` of the
+private repository `jkillagen42-cell/War-Cabinet`, including the CI-regenerated
+parity corpus at `f58ae0d`. It is a **new version**, not a replacement: the
+published `1.2.1` release and the public `1.0.1` mirror stay exactly as they
+are.
 
 ## What is in it
 
@@ -14,58 +15,67 @@ exactly as they are.
 | Orders | A manual **Draft an Order** form, so orders can be created, reviewed, approved, rejected and outcome-tracked from the app as well as from the cabinet. |
 | Interchange | The native `schemaVersion` / `exportedAt` / `campaign` / `orders` document is exported and imported; newer schemas are refused with a plain message, missing older-file collections stay empty, existing rounds are kept, and a duplicate round id is reassigned with its orders. Older web full-store exports and desktop backups still import. |
 | Backend | Desktop 1.3.0 requires backend `>= 0.2.1` and API `0.1.0` exactly; a mismatched sidecar is reported with the actionable message instead of being used. |
-| Parity | `shared/parity-corpus.json` is now committed: 769 cases, 40,459 values, regenerated from the Swift engine and reproduced by the C# engine with 0 mismatches. |
+| Parity | `shared/parity-corpus.json` is committed: 769 cases, 40,459 values, regenerated from the Swift engine and reproduced by the C# engine with 0 mismatches. |
 | Dependencies | The Windows host finds Python, installs missing `pillow` / `pytesseract` with pip and Tesseract OCR with winget, and reports honestly when OCR is unavailable. |
 | Upgrade / rollback | The installer keeps `%LOCALAPPDATA%\WarCabinet\Desktop` and its ten backups; a Python migration writes a backup first and older backend versions stay installed for rollback. |
 
-## Packages
+## Packages — published 2026-12-20 UTC
+
+Release: <https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.3.0-desktop-win11>
+(private, prerelease; the release page needs a signed-in account with access)
 
 | File | Size | SHA-256 |
 | --- | --- | --- |
-| `WarCabinet-1.3.0-desktop-portable-win-x64.zip` (locally built, see below) | 49,396,742 bytes | `bb1bb864ec455618b20e54d7ff54d59ca15e39d208a8d36a3964d1fdd86f9465` |
-| `WarCabinetDesktopSetup-1.3.0.exe` (installer) | not built yet | — |
+| [`WarCabinetDesktopSetup-1.3.0.exe`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinetDesktopSetup-1.3.0.exe) | 37,666,360 bytes | `e715f2810973237a5857d144048140e31f4c09256d6b20a9eda6c619e6f03363` |
+| [`WarCabinet-1.3.0-desktop-portable-win-x64.zip`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/WarCabinet-1.3.0-desktop-portable-win-x64.zip) | 50,991,750 bytes | `99e64ee8df988f5d5e9f62a1f20b25799c09de060806bfcba2ccf7a68c479946` |
+| [`SHA256SUMS.txt`](https://github.com/jkillagen42-cell/War-Cabinet/releases/download/v1.3.0-desktop-win11/SHA256SUMS.txt) | — | — |
 
-The portable ZIP above was built on the macOS build host by cross-publishing the
-self-contained win-x64 single-file host
-(`dotnet publish -r win-x64 --self-contained -p:PublishSingleFile=true`) and
-zipping it with the bundled `WebContent/`. Its `WebContent/version.json` reads
-`1.3.0`, and it contains `interchange.js`, `diagnostics.js`, the first-run markup
-and the manual order form. It is evidence that the source packages correctly; it
-is **not** the distributable, because:
+Both packages were built by `desktop.yml` job **Windows 11 host, installer and
+portable** on GitHub's `windows-latest` runner from `edc487e` (run
+[50582325124](https://github.com/jkillagen42-cell/War-Cabinet/actions/runs/50582325124)),
+with `dotnet publish -r win-x64 --self-contained -p:PublishSingleFile=true`,
+Inno Setup 6.7.1 and `Compress-Archive`. The installer bundles
+`WarCabinetDesktop.exe`, the `WebContent/` folder (`app.js`, `engine.js`,
+`interchange.js`, `diagnostics.js`, `backend.js`, `native.js`, `sw.js`,
+`index.html`, `version.json`, the unit catalogue and icon) and `README.md`.
 
-- the **installer needs Inno Setup**, which only runs on Windows; and
-- **GitHub Actions is refused before its steps** by the account
-  billing/spending-limit block (`The job was not started because recent account
-  payments have failed…`), so the CI Windows runner cannot produce it either.
+Earlier local cross-publish of the same source: 49,396,742 bytes, SHA-256
+`bb1bb864ec455618b20e54d7ff54d59ca15e39d208a8d36a3964d1fdd86f9465`. It is
+superseded by the Actions build above.
 
-## How to produce the distributable packages
+The companion `WarCabinet.exe` (the older WPF app) was published from the same
+commit as `v1.0.0-windows`:
+<https://github.com/jkillagen42-cell/War-Cabinet/releases/tag/v1.0.0-windows>
 
-Run one command on the Windows 11 PC from the repository root:
+## How to install on Windows 11
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File windows\build-release.ps1
-```
-
-It runs the web-test release gate, publishes the host, assembles the portable
-ZIP, installs Inno Setup with winget if it is missing, compiles
-`WarCabinetDesktopSetup-1.3.0.exe`, and writes `SHA256SUMS.txt`,
-`provenance.json` (source commit, builder, SDK, per-package digests) and
-`dependency-manifest.json` into `dist\release-1.3.0\`. It uploads nothing.
-
-Publish the two packages to a **new** private release
-`v1.3.0-desktop-win11` with its `SHA256SUMS.txt`, leaving `v1.2.1-desktop-win11`
-in place as the rollback. The `desktop.yml` workflow does exactly that by itself
-once the account billing block is resolved.
+1. Sign in to GitHub on the PC and download `WarCabinetDesktopSetup-1.3.0.exe`
+   (or the portable ZIP) from the release above.
+2. In PowerShell, check the file against the checksum:
+   ```powershell
+   Get-FileHash .\WarCabinetDesktopSetup-1.3.0.exe -Algorithm SHA256
+   ```
+3. Run the installer — per-user, no administrator rights. SmartScreen shows a
+   notice because the installer is unsigned: **More info → Run anyway**.
+4. Launch **War Cabinet Desktop** from the Start Menu or the desktop shortcut.
+5. Open **First Run**: start the backend (the host installs Python, `pillow`,
+   `pytesseract` and Tesseract OCR through winget/pip if they are missing and
+   refuses a backend below 0.2.1), detect the Call of War window, create or
+   import a campaign, and start passive monitoring.
+6. Data lives in `%LOCALAPPDATA%\WarCabinet\Desktop` (backups in `Backups`); the
+   Python backend keeps `%LOCALAPPDATA%\LocalWarCabinet\cabinet.db` and its
+   runtimes under `%LOCALAPPDATA%\LocalWarCabinet\backend\<version>`.
 
 ## Dependency manifest
 
 | Component | Version | Where |
 | --- | --- | --- |
-| .NET SDK (build) | 9.0.321 | build host |
+| .NET SDK (build) | 9.0.321 | build host and GitHub runners |
 | `Microsoft.Web.WebView2` | 1.0.2903.40 | `windows/WarCabinet.Desktop` |
 | `System.Drawing.Common` | 9.0.23 | `windows/WarCabinet.App` (WPF companion) |
 | `Microsoft.NET.Test.Sdk` | 17.11.1 | test project |
 | `xunit` / `xunit.runner.visualstudio` | 2.9.2 / 2.8.2 | test project |
+| Inno Setup | 6.7.1 | `choco install innosetup` in `desktop.yml` / `windows.yml` |
 | WebView2 Runtime (run time) | ships with Windows 11 | target PC |
 | Python backend | 0.2.1 (`local-war-cabinet-core`) | private release `backend-v0.2.1` |
 | Python packages (run time) | `pillow`, `pytesseract`, Tesseract-OCR | installed by the host via pip / winget |
@@ -90,17 +100,31 @@ at build or run time.
 
 ## What was verified, and how
 
+### Official GitHub Actions results — run on `edc487e`, 2026-12-20 UTC
+
+| Check | Result |
+| --- | --- |
+| `Web app tests` → `web` | **1,845 checks pass** |
+| `Deploy War Cabinet PWA to GitHub Pages` → `Verify the web app` | **1,845 checks pass** |
+| `Build Windows 11 desktop app` → `Web engine verification` | pass (web tests plus `node --check` on every script) |
+| `Build Windows 11 desktop app` → `Windows 11 host, installer and portable` | **pass** — published `v1.3.0-desktop-win11` |
+| `Build Windows 11 companion` → `Core engine (Linux)` | **78 xUnit tests pass**; CoreVerify **156 checks**, parity **40,459 values / 769 cases, 0 mismatches** |
+| `Build Windows 11 companion` → `Windows 11 build, test, package` | **pass** — 78 tests pass on Windows too; published `v1.0.0-windows` |
+| `Regenerate and verify parity corpus` → `Emit Swift corpus and verify C#` | **pass** — regenerated on macOS, reproduced by C# with 0 mismatches; the regenerated file is `f58ae0d` |
+| `Build unsigned IPA` → `build` | see the check on `edc487e`; the IPA is an artifact, not a release |
+
+### Local checks on the build host
+
 | Check | Result | Where |
 | --- | --- | --- |
 | Shared catalogue byte-identical | pass | local |
 | Web tests | **1,845 checks pass** | local (Node 22) |
-| Web script parse checks | pass | local |
 | C# core regression runner | **156 checks pass**, parity 40,459 values / 769 cases, 0 mismatches | local (.NET 9.0.321) |
-| C# xUnit suite | **76 pass, 2 fail** — both are the pre-existing stale `CatalogueTests` expectations described in `docs/CHECKPOINT.md` | local |
-| Swift parity corpus regenerated | identical to the committed corpus (769 cases, 40,459 values) | local (macOS, Xcode 27.2) |
+| C# xUnit suite | **78 pass, 0 fail** | local, Linux and Windows runners |
+| Swift parity corpus regenerated | identical to the committed corpus | local (macOS) and the parity workflow |
 | WPF companion builds for win-x64 | pass, 0 warnings 0 errors | local, `EnableWindowsTargeting` |
 | Desktop host builds and publishes for win-x64 | pass (1 pre-existing WindowsBase warning) | local |
-| Installer compiled | **not yet** — needs Windows | — |
+| Installer compiled | **pass, on Windows** | `desktop.yml`, Inno Setup 6.7.1 |
 | Installed app on Windows 11 | **not yet** | — |
 
 ## What still requires the Windows PC
