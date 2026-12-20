@@ -65,8 +65,18 @@ jobs:
             echo "No matching simulator on this runner; tests were not run."
             exit 0
           fi
+          LOG="$RUNNER_TEMP/test.log"
+          set +e
           xcodebuild test \
             -project "War Cabinet Mobile.xcodeproj" \
             -scheme "War Cabinet Mobile" \
             -destination "platform=iOS Simulator,name=$DEVICE" \
-            CODE_SIGNING_ALLOWED=NO | tail -60
+            CODE_SIGNING_ALLOWED=NO > "$LOG" 2>&1
+          STATUS=$?
+          set -e
+          echo "xcodebuild test exited $STATUS"
+          # Name every failing test: the tail alone can push the failure itself
+          # out of the log.
+          grep -E "Test case '.*' failed|error:|\\*\\* TEST" "$LOG" | tail -80 || true
+          tail -30 "$LOG"
+          exit $STATUS
