@@ -164,6 +164,36 @@ function toast(message) {
   ui.toastTimer = setTimeout(() => node.classList.remove("show"), 2600);
 }
 
+/** Copies plain text to the clipboard, for pasting into notes or a message. */
+async function copyText(text, message) {
+  const done = message || "Copied to the clipboard.";
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast(done);
+      return true;
+    }
+  } catch {
+    // Fall through to the selection copy when the clipboard is refused.
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand?.("copy");
+    area.remove();
+    toast(copied === false ? "Could not copy. Select the text and copy it." : done);
+    return copied !== false;
+  } catch {
+    toast("Could not copy on this device.");
+    return false;
+  }
+}
+
 const activeCampaign = () => store.campaigns.find((campaign) => campaign.id === store.activeCampaignId) ?? null;
 const activeOrders = () => (activeCampaign() ? store.orders[activeCampaign().id] ?? [] : []);
 
@@ -901,6 +931,13 @@ function cabinetView() {
   if (ui.selectedDepartment === "Chief of Staff") {
     fragment.append(panel("Chief of Staff", "Briefing", { status: briefing.nationalStatus },
       h("div", { class: "small secondary", text: `Coordinating ${engine.DEPARTMENTS.length - 1} departments. ${briefing.findings.length} findings on file, ${briefing.findings.filter((finding) => finding.severity !== "sound").length} requiring attention.` }),
+      h("button", {
+        class: "brass", onclick: () => {
+          const text = engine.briefingText(briefing, campaign.name);
+          if (!text) { toast("No briefing on file yet. Convene the Cabinet first."); return; }
+          copyText(text, "Briefing copied as text.");
+        },
+      }, "Copy briefing as text"),
       briefing.priorities.length ? divider() : null,
       briefing.priorities.length ? h("h3", { class: "section-heading", text: "Priority" }) : null,
       briefing.priorities.map((line, index) => h("div", { class: "row" },

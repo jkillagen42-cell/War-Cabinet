@@ -2704,3 +2704,48 @@ export function carryPreviousCollection(stored, incoming) {
   }
   return incoming;
 }
+
+// MARK: - Briefing text
+
+/**
+ * The latest cabinet briefing as plain text, to paste into notes or a message:
+ * the headline, each finding with its department and confidence, and the
+ * proposed orders with their objective and required resources. It reads only the
+ * briefing the round already holds and creates no order.
+ */
+export function briefingText(briefing, roundName = "") {
+  if (!briefing) return "";
+  const lines = [];
+  const round = String(roundName ?? "").trim();
+  const status = String(briefing.nationalStatus ?? "unknown");
+  const headline = status.charAt(0).toUpperCase() + status.slice(1);
+
+  lines.push(round ? `WAR CABINET BRIEFING - ${round}` : "WAR CABINET BRIEFING");
+  lines.push(`Headline: national status ${headline}`);
+  if (briefing.generatedAt) lines.push(`Made: ${isoTime(briefing.generatedAt)}`);
+  lines.push("");
+
+  const findings = (Array.isArray(briefing.findings) ? briefing.findings : []);
+  lines.push(`FINDINGS (${findings.length})`);
+  if (findings.length === 0) lines.push("None.");
+  findings.forEach((finding, index) => {
+    const confidence = Number.isFinite(finding.confidence)
+      ? ` (confidence ${Math.round(finding.confidence * 100)}%)` : "";
+    lines.push(`${index + 1}. [${finding.department}] ${finding.title}${confidence}`);
+    if (finding.detail) lines.push(`   ${finding.detail}`);
+  });
+  lines.push("");
+
+  const proposals = findings.filter((finding) => finding.proposal);
+  lines.push(`PROPOSED ORDERS (${proposals.length})`);
+  if (proposals.length === 0) lines.push("None.");
+  proposals.forEach((finding, index) => {
+    const proposal = finding.proposal;
+    lines.push(`${index + 1}. ${proposal.objective || finding.title}`);
+    const resources = Object.entries(proposal.requiredResources ?? {})
+      .filter(([, amount]) => Number(amount) !== 0)
+      .map(([resource, amount]) => `${resourceName(resource)} ${amount}`);
+    lines.push(`   Required: ${resources.length ? resources.join(", ") : "none recorded"}`);
+  });
+  return lines.join("\n");
+}

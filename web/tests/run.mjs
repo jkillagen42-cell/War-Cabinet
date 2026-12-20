@@ -793,6 +793,56 @@ section("Change review");
     "each change carries an icon for its kind and a provenance badge");
 }
 
+// MARK: Briefing text
+
+section("Briefing text");
+{
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  check(engine.briefingText(null) === "", "with no briefing there is nothing to copy");
+
+  const briefing = {
+    id: "b1", campaignID: "c1", generatedAt: "2026-12-20T08:00:00Z",
+    nationalStatus: "critical",
+    findings: [
+      { id: "f1", department: "Army Command", title: "A formation is massing", detail: "Enemy armour is massing near Reims.", severity: "caution", confidence: 0.82, evidence: [], proposal: { objective: "Reinforce Reims before the next day change.", dedupeKey: "army.reims", requiredResources: { food: 600, metal: 800 }, affectedTargets: ["Reims"] } },
+      { id: "f2", department: "Industry", title: "Saxony morale at 35%", detail: "Province output scales with morale.", severity: "critical", confidence: 0.55, evidence: [], proposal: null },
+    ],
+    conflicts: [], priorities: [],
+    evidenceQuality: { observed: 0, estimated: 0, unreadable: 0, total: 0, summary: "No observations" },
+  };
+  const before = JSON.stringify(briefing);
+  const text = engine.briefingText(briefing, "Home Front");
+  check(JSON.stringify(briefing) === before, "copying the briefing creates no order and changes nothing on the round");
+  check(text.startsWith("WAR CABINET BRIEFING - Home Front\n"), "the text is headed by the round");
+  check(text.includes("Headline: national status Critical"), "the text carries the headline");
+  check(text.includes("Made: 2026-12-20T08:00:00.000Z"), "the text says when the briefing was made");
+  check(text.includes("FINDINGS (2)"), "the text counts the findings");
+  check(text.includes("1. [Army Command] A formation is massing (confidence 82%)"), "each finding names its department and confidence");
+  check(text.includes("   Enemy armour is massing near Reims."), "each finding keeps its detail");
+  check(text.includes("2. [Industry] Saxony morale at 35% (confidence 55%)"), "a finding with no proposal is copied as it is");
+  check(text.includes("PROPOSED ORDERS (1)"), "the text lists only the findings that propose an order");
+  check(text.includes("1. Reinforce Reims before the next day change."), "a proposed order carries its objective");
+  check(text.includes("   Required: Food 600, Metal 800"), "a proposed order carries its required resources");
+  check(!/["<>]/.test(text), "the text is plain, with nothing to render or escape");
+
+  const empty = engine.briefingText({ ...briefing, findings: [] }, "Home Front");
+  check(empty.includes("FINDINGS (0)\nNone.") && empty.includes("PROPOSED ORDERS (0)\nNone."),
+    "a briefing with no findings or proposals says so plainly");
+  const unrecorded = engine.briefingText({
+    ...briefing,
+    findings: [{ ...briefing.findings[0], proposal: { objective: "Hold the line.", dedupeKey: "x", requiredResources: {} } }],
+  }, "Home Front");
+  check(unrecorded.includes("   Required: none recorded"), "a proposed order with no resources says none are recorded");
+  const unnamed = engine.briefingText(briefing, "");
+  check(unnamed.startsWith("WAR CABINET BRIEFING\n"), "a briefing without a round name still carries the heading");
+
+  check(appSource.includes("engine.briefingText(briefing, campaign.name)") && appSource.includes("Copy briefing as text"),
+    "the Cabinet tab offers copying the briefing as text");
+  check(appSource.includes("async function copyText(") && appSource.includes("navigator.clipboard")
+    && appSource.includes('execCommand?.("copy")'),
+    "copying uses the clipboard with a selection fallback so it pastes into notes or a message");
+}
+
 // MARK: Backend client
 
 section("Backend client");
