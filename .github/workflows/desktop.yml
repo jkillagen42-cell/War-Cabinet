@@ -105,28 +105,41 @@ jobs:
           foreach ($file in @($installer, $portable)) {
             $packages += [ordered]@{
               name = Split-Path $file -Leaf
-              bytes = (Get-Item $file).Length
+              size = (Get-Item $file).Length
               sha256 = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
             }
           }
           $dotnet = (& dotnet --version | Out-String).Trim()
-          $inno = "unknown"
+          $sdks = ((& dotnet --list-sdks | Out-String).Trim() -split "`r?`n") -join "; "
+          $inno = "not detected"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (Test-Path $iscc) { $inno = (Get-Item $iscc).VersionInfo.ProductVersion }
+          if (Test-Path $iscc) {
+            # ISCC carries no version resource, so the compiler names itself.
+            $help = (& $iscc 2>&1 | Out-String)
+            $found = [regex]::Match($help, "Compiler engine version: Inno Setup ([0-9][0-9.]*)")
+            if ($found.Success) { $inno = $found.Groups[1].Value }
+          }
 
           $provenance = [ordered]@{
-            schema = "warcabinet.release-provenance.v1"
+            schema = "war-cabinet.release-provenance.v1"
+            product = "War Cabinet Desktop"
             version = "${{ env.APP_VERSION }}"
             source_repository = "${{ github.repository }}"
             source_commit = "${{ github.sha }}"
+            built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            built_by = ".github/workflows/desktop.yml"
+            builder = "GitHub Actions"
+            official_ci = $true
             workflow = "${{ github.workflow }}"
             run_id = "${{ github.run_id }}"
             run_attempt = "${{ github.run_attempt }}"
             run_url = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-            built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             runner = "${{ runner.os }}"
             dotnet_sdk = $dotnet
+            dotnet_sdks_installed = $sdks
             inno_setup = $inno
+            web_tests = "passed"
+            installer_unsigned = $true
             packages = $packages
           }
           $provenance | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 provenance.json
@@ -148,7 +161,7 @@ jobs:
           }
 
           $manifest = [ordered]@{
-            schema = "warcabinet.dependency-manifest.v1"
+            schema = "war-cabinet.dependency-manifest.v1"
             version = "${{ env.APP_VERSION }}"
             web_app_version = (Get-Content web/version.json | ConvertFrom-Json).version
             build_tools = @(
