@@ -830,6 +830,72 @@ section("Backend client");
   check(attached && attached.client.token === "tok-999" && starts === 1, "connectFromHost uses the running backend without restarting it");
 }
 
+// MARK: Stale intelligence reminder
+
+section("Stale intelligence reminder");
+{
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const nativeSource = fs.readFileSync(path.join(root, "native.js"), "utf8");
+  const desktopSource = fs.readFileSync(path.join(root, "../windows/WarCabinet.Desktop/Program.cs"), "utf8");
+  check(engine.StrategyRules.intelligenceFreshnessSeconds === 12 * 3600, "the freshness window is twelve hours");
+
+  const round = makeCampaign("Eastern Front");
+  check(engine.StaleReminder.dueAt(round) === null, "a round with no collection on file has no reminder due");
+  check(engine.StaleReminder.isStale(round) === false, "a round with no collection on file is not called stale");
+  check(engine.StaleReminder.notice(round) === null, "no notification is built without a collection on file");
+  check(engine.StaleReminder.schedule(round) === null, "nothing is scheduled without a collection on file");
+
+  const collectedAt = Date.parse("2026-12-20T08:00:00Z");
+  round.lastCollection = {
+    startedAt: new Date(collectedAt - 4_000_000).toISOString(),
+    endedAt: new Date(collectedAt).toISOString(),
+    framesRead: 3, framesUnreadable: 0, recordsCreated: 2, recordsUpdated: 0,
+  };
+  const dueAt = collectedAt + engine.StrategyRules.intelligenceFreshnessSeconds * 1000;
+  check(engine.StaleReminder.dueAt(round) === dueAt, "the reminder falls due one freshness window after the collection ended");
+  check(engine.StaleReminder.isStale(round, dueAt - 1000) === false, "the round is still fresh just before the window ends");
+  check(engine.StaleReminder.isStale(round, dueAt) === true, "the round is stale once the freshness window has passed");
+
+  const notice = engine.StaleReminder.notice(round, "20 Dec, 08:00");
+  check(notice && notice.dueAt === dueAt, "the notification carries the moment it falls due");
+  check(notice.title.includes("Eastern Front"), "the notification names the round");
+  check(notice.message.includes("Last collected 20 Dec, 08:00"), "the notification says when the round was last collected");
+  check(notice.message.includes("12-hour freshness window"), "the notification names the freshness window it passed");
+  const unnamed = { ...round, name: "   " };
+  check(engine.StaleReminder.notice(unnamed).title.includes("Untitled round"), "an unnamed round is still named in the notification");
+
+  const withLabel = engine.StaleReminder.schedule(round, { enabled: true, collectedLabel: "20 Dec, 08:00" });
+  check(withLabel && withLabel.dueAt === dueAt && withLabel.title === notice.title && withLabel.message === notice.message,
+    "the schedule carries the notification for the desktop shell");
+  check(engine.StaleReminder.schedule(round, { enabled: false, collectedLabel: "20 Dec, 08:00" }) === null,
+    "nothing is scheduled while the reminder is turned off");
+
+  check(appSource.includes("engine.StaleReminder.schedule(") && appSource.includes("native.staleReminder(schedule)"),
+    "the app hands the stale reminder to the desktop shell");
+  check(appSource.includes("staleReminder: true"), "the stale reminder is on by default");
+  check(appSource.includes('store.settings.staleReminder = event.target.checked')
+    && appSource.includes("Remind me when intelligence goes stale"),
+    "the Settings toggle turns the stale reminder on and off");
+  check(appSource.includes('store.settings.staleReminder !== false'),
+    "the app schedules nothing while the reminder is switched off");
+  check(nativeSource.includes("staleReminder:") && nativeSource.includes('call("staleReminder"'),
+    "the native bridge exposes the stale reminder");
+  check(desktopSource.includes('case "staleReminder"')
+    && desktopSource.includes("ScheduleStaleReminder(")
+    && desktopSource.includes("new System.Threading.Timer("),
+    "the Windows host schedules the reminder with a timer of its own");
+  check(desktopSource.includes("NotifyUser(title, message)") && desktopSource.includes("ShowBalloonTip"),
+    "the Windows host shows the reminder as a Windows notification");
+  check(desktopSource.includes("reminder.json")
+    && desktopSource.includes("lastRemindedDueAtMs"),
+    "the Windows host remembers the collection it already reminded so it does not repeat it");
+  const scheduler = desktopSource.slice(
+    desktopSource.indexOf("// MARK: Stale-intelligence reminder"),
+    desktopSource.lastIndexOf("private async Task PrepareBackendFromMenuAsync()"));
+  check(scheduler.length > 0 && !/HttpClient|http:\/\//.test(scheduler),
+    "the reminder scheduler talks to no server");
+}
+
 // MARK: Native bridge protocol
 
 section("Native bridge protocol");
@@ -852,6 +918,14 @@ section("Native bridge protocol");
   const result = await nativeModule.native.exportText("test.json", "{}");
   check(result.ok === true, "bridge resolves with the host's answer");
   check(sent.length === 1 && sent[0].type === "export" && sent[0].suggestedName === "test.json" && sent[0].text === "{}", "export message carries name and text");
+  await nativeModule.native.staleReminder({ dueAt: 1893456000000, title: "Intelligence is stale — Eastern Front", message: "Last collected 20 Dec, 08:00." });
+  const reminderMessage = sent[sent.length - 1];
+  check(reminderMessage.type === "staleReminder" && reminderMessage.dueAt === 1893456000000
+    && reminderMessage.title.startsWith("Intelligence is stale") && reminderMessage.message.includes("20 Dec, 08:00"),
+    "the stale reminder schedule reaches the desktop shell");
+  await nativeModule.native.staleReminder(null);
+  check(sent[sent.length - 1].type === "staleReminder" && sent[sent.length - 1].dueAt === null,
+    "clearing the stale reminder sends a null due time");
   delete globalThis.window;
   const browserModule = await import("../native.js?browser=1");
   check(browserModule.native.hasNativeHost === false, "no native host in the browser");

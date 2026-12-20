@@ -73,6 +73,14 @@ export const native = {
   setupDependencies: () => call("setupDependencies"),
   /** Shows a Windows notification; the browser PWA uses its in-app toast instead. */
   notify: (title, message) => call("notify", { title, message }),
+  /**
+   * Schedules the desktop shell's local reminder for stale intelligence at
+   * `dueAt` (epoch milliseconds), or clears it when given null. The shell
+   * fires it while it runs; nothing is sent to a server.
+   */
+  staleReminder: (schedule) => call("staleReminder", schedule
+    ? { dueAt: schedule.dueAt, title: schedule.title, message: schedule.message }
+    : { dueAt: null }),
   /** Checks GitHub releases for a verified desktop update. */
   checkUpdates: () => call("updatesCheck"),
   /** Downloads, verifies and runs a release installer. Resolves the shell's report. */

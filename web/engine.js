@@ -1868,6 +1868,50 @@ export const IntelligenceAdvisor = {
   },
 };
 
+// MARK: - Stale intelligence reminder
+
+/** The local reminder a round's staleness sets; nothing is scheduled without a collection on file. */
+export const StaleReminder = {
+  /** The moment the round's intelligence goes stale, or null when the round has no collection on file. */
+  dueAt(campaign) {
+    const endedAt = campaign?.lastCollection?.endedAt;
+    if (!endedAt) return null;
+    const ms = toMs(endedAt);
+    if (!Number.isFinite(ms)) return null;
+    return ms + StrategyRules.intelligenceFreshnessSeconds * 1000;
+  },
+
+  /** True once the round's latest collection is older than the freshness window. */
+  isStale(campaign, now = Date.now()) {
+    const dueAt = this.dueAt(campaign);
+    return dueAt !== null && now >= dueAt;
+  },
+
+  /** The notification for a round: it names the round and when it was last collected. */
+  notice(campaign, collectedLabel = "") {
+    const dueAt = this.dueAt(campaign);
+    if (dueAt === null) return null;
+    const round = String(campaign?.name ?? "").trim() || "Untitled round";
+    const hours = Math.round(StrategyRules.intelligenceFreshnessSeconds / 3600);
+    const collected = collectedLabel || isoTime(campaign.lastCollection.endedAt);
+    return {
+      dueAt,
+      title: `Intelligence is stale — ${round}`,
+      message: `Last collected ${collected}. That is older than the ${hours}-hour freshness window, so the cabinet is advising from an old picture. Collect again to refresh it.`,
+    };
+  },
+
+  /**
+   * What the desktop shell is asked to schedule, or null when nothing is set:
+   * the toggle is off, or the round has no collection on file.
+   */
+  schedule(campaign, options = {}) {
+    if (options.enabled === false) return null;
+    const notice = this.notice(campaign, options.collectedLabel ?? "");
+    return notice ? { dueAt: notice.dueAt, title: notice.title, message: notice.message } : null;
+  },
+};
+
 // MARK: - Research
 
 export const ResearchAdvisor = {

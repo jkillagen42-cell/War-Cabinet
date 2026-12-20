@@ -82,7 +82,7 @@ function defaultStore() {
   return {
     schema: 1,
     activeCampaignId: null,
-    settings: { emergencyStopEngaged: false, orderExpiryMinutes: 480 },
+    settings: { emergencyStopEngaged: false, orderExpiryMinutes: 480, staleReminder: true },
     campaigns: [],
     orders: {},
   };
@@ -357,6 +357,7 @@ function go(tab) {
 }
 
 function render() {
+  syncStaleReminder();
   renderShell();
   const view = document.getElementById("view");
   view.replaceChildren();
@@ -2119,6 +2120,36 @@ function diagnosticsView() {
 
 // MARK: - Settings, backups and interchange
 
+function staleReminderPanel(campaign) {
+  const enabled = store.settings.staleReminder !== false;
+  const hours = Math.round(engine.StrategyRules.intelligenceFreshnessSeconds / 3600);
+  const dueAt = engine.StaleReminder.dueAt(campaign);
+  const box = h("input", {
+    type: "checkbox", checked: enabled,
+    onchange: (event) => {
+      store.settings.staleReminder = event.target.checked;
+      saveStore();
+      render();
+      toast(event.target.checked
+        ? "Stale-intelligence reminder on."
+        : "Stale-intelligence reminder off. Nothing is scheduled.");
+    },
+  });
+  const status = !enabled
+    ? "Reminder is off; nothing is scheduled."
+    : !campaign
+      ? "No round is open, so no reminder is set."
+      : dueAt === null
+        ? "No collection on file for this round, so no reminder is set."
+        : engine.StaleReminder.isStale(campaign)
+          ? `The collection on file is already older than the ${hours}-hour window, so the reminder fires now (it fell due ${formatDate(dueAt)}).`
+          : `Reminder set for ${formatDate(dueAt)}, one ${hours}-hour window after the last collection.`;
+  return panel("Stale Intelligence Reminder", "Windows notification", {},
+    h("label", { class: "checkline" }, box, "Remind me when intelligence goes stale"),
+    h("div", { class: "tiny", text: `A Windows notification from the desktop app when the active round's latest collection is older than the ${hours}-hour freshness window. It names the round and when it was last collected, and is set only when the round has a collection on file. The timer runs on this PC: no server and no cloud push.` }),
+    h("div", { class: "tiny", text: status }));
+}
+
 function settingsView() {
   const campaign = activeCampaign();
   const fragment = document.createDocumentFragment();
@@ -2134,6 +2165,7 @@ function settingsView() {
   fragment.append(backendSettingsPanel());
   fragment.append(backendEnvironmentPanel());
   fragment.append(updateCenterPanel());
+  if (native.hasNativeHost) fragment.append(staleReminderPanel(campaign));
 
   const stopBox = h("input", {
     type: "checkbox", checked: store.settings.emergencyStopEngaged,
@@ -2217,7 +2249,7 @@ function settingsView() {
     h("div", { class: "small secondary", text: "Needs local or native machinery, and the free alternative in this app:" }),
     h("div", { class: "small muted", text: "• Screenshot OCR — on iPhone use Live Text (open the screenshot in Photos, select the text, Copy) and paste it into Intelligence → Read Pasted Text. On Windows, the desktop app adds Read Screenshot with the built-in Windows OCR." }),
     h("div", { class: "small muted", text: "• Live screen capture (ReplayKit) and the share-sheet import are features of the native iPhone app only; screenshots and Live Text are the free alternative here." }),
-    h("div", { class: "small muted", text: "• Scheduled reminders would need a push server, so none are sent; the digest and the briefing show when the last collection and briefing were made instead." }),
+    h("div", { class: "small muted", text: "• The stale-intelligence reminder is a local Windows notification from the desktop app (Settings → Stale Intelligence Reminder, on by default). The browser PWA has no scheduler, so it relies on the digest and the briefing showing when the last collection and briefing were made." }),
     h("div", { class: "small muted", text: "• Live local-network sharing belongs to the Windows companion app; export/import files are the free alternative." }),
   ));
 
@@ -2390,6 +2422,28 @@ async function showMissingIntelligence() {
   render();
   const node = document.getElementById("collection-missing");
   if (node?.scrollIntoView) node.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// MARK: - Stale intelligence reminder
+
+let staleReminderSent = null;
+
+/**
+ * Tells the desktop shell when the active round's intelligence goes stale. The
+ * shell holds the timer and shows the notification itself, so it is local to
+ * this PC: nothing is sent to a server and the browser PWA schedules nothing.
+ */
+function syncStaleReminder() {
+  if (!native.hasNativeHost || typeof native.staleReminder !== "function") return;
+  const campaign = activeCampaign();
+  const schedule = engine.StaleReminder.schedule(campaign, {
+    enabled: store.settings.staleReminder !== false,
+    collectedLabel: campaign?.lastCollection ? formatDate(campaign.lastCollection.endedAt) : "",
+  });
+  const key = schedule ? `${schedule.dueAt}|${schedule.title}|${schedule.message}` : "none";
+  if (key === staleReminderSent) return;
+  staleReminderSent = key;
+  native.staleReminder(schedule).catch(() => { staleReminderSent = null; });
 }
 
 function notifyDesktop(title, message) {

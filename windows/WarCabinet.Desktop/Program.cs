@@ -74,6 +74,16 @@ internal sealed class MainForm : Form
     private string _backendSourceNote = "";
     private string _activeBackendCore = "";
     private NotifyIcon? _trayIcon;
+
+    // Local stale-intelligence reminder. The web app says when the active round
+    // goes stale; the timer that fires it runs in this process, so nothing is
+    // sent to a server and no cloud push is involved.
+    private System.Threading.Timer? _staleReminderTimer;
+    private long _staleReminderDueMs;
+    private string _staleReminderTitle = "";
+    private string _staleReminderMessage = "";
+    private long _staleReminderNotifiedFor;
+    private bool _staleReminderStateLoaded;
     private const string DefaultReleasesRepo = "jkillagen42-cell/War-Cabinet";
     private const string PreviousDefaultReleasesRepo = "jkillagen42-cell/war-cabinet-app";
     private const string DefaultBackendRepo = "jkillagen42-cell/local-war-cabinet-core";
@@ -175,6 +185,8 @@ internal sealed class MainForm : Form
         FormClosed += (_, _) =>
         {
             StopBackend();
+            try { _staleReminderTimer?.Dispose(); } catch { /* closing */ }
+            _staleReminderTimer = null;
             try { _trayIcon?.Dispose(); } catch { /* closing */ }
             _trayIcon = null;
         };
@@ -311,6 +323,22 @@ internal sealed class MainForm : Form
                         ? messageElement.GetString() ?? "" : "";
                     NotifyUser(title, message);
                     Reply(id, "true");
+                    break;
+                }
+                case "staleReminder":
+                {
+                    long? dueMs = null;
+                    if (root.TryGetProperty("dueAt", out var dueElement)
+                        && dueElement.ValueKind == JsonValueKind.Number
+                        && dueElement.TryGetInt64(out var parsedDue))
+                        dueMs = parsedDue;
+                    var title = root.TryGetProperty("title", out var titleElement)
+                        && titleElement.ValueKind == JsonValueKind.String
+                        ? titleElement.GetString() ?? "" : "";
+                    var message = root.TryGetProperty("message", out var messageElement)
+                        && messageElement.ValueKind == JsonValueKind.String
+                        ? messageElement.GetString() ?? "" : "";
+                    Reply(id, JsonSerializer.Serialize(ScheduleStaleReminder(dueMs, title, message)));
                     break;
                 }
                 case "backend":
@@ -1107,6 +1135,115 @@ internal sealed class MainForm : Form
         catch
         {
             // Notifications are best effort; the web app also shows a toast.
+        }
+    }
+
+    // MARK: Stale-intelligence reminder
+
+    /// <summary>Where the last reminded collection is remembered, beside the backups.</summary>
+    private string StaleReminderStateFile => Path.Combine(_dataFolder, "reminder.json");
+
+    /// <summary>
+    /// Schedules the stale-intelligence reminder for <paramref name="dueMs"/>, or
+    /// clears it when there is nothing to schedule. A round's collection is
+    /// reminded once: asking again for the same moment does not notify twice.
+    /// </summary>
+    private object ScheduleStaleReminder(long? dueMs, string title, string message)
+    {
+        try { _staleReminderTimer?.Dispose(); } catch { /* replacing */ }
+        _staleReminderTimer = null;
+        _staleReminderDueMs = 0;
+        _staleReminderTitle = "";
+        _staleReminderMessage = "";
+
+        if (dueMs is null || dueMs <= 0 || string.IsNullOrWhiteSpace(title))
+            return new { scheduled = false };
+
+        if (LoadLastRemindedDueMs() == dueMs.Value)
+            return new { scheduled = false, reminded = true };
+
+        // A reminder that is already due waits a moment so the window is up
+        // before it shows; anything further out waits for its moment.
+        var delay = Math.Max(2000, dueMs.Value - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        _staleReminderDueMs = dueMs.Value;
+        _staleReminderTitle = title;
+        _staleReminderMessage = message;
+        _staleReminderTimer = new System.Threading.Timer(
+            _ => FireStaleReminder(),
+            null,
+            TimeSpan.FromMilliseconds(delay),
+            Timeout.InfiniteTimeSpan);
+        return new
+        {
+            scheduled = true,
+            dueAt = DateTimeOffset.FromUnixTimeMilliseconds(dueMs.Value).UtcDateTime.ToString("o"),
+        };
+    }
+
+    private void FireStaleReminder()
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated)
+            {
+                // No window to show it on: drop it rather than hold a dead timer.
+                try { _staleReminderTimer?.Dispose(); } catch { /* closing */ }
+                _staleReminderTimer = null;
+                return;
+            }
+            BeginInvoke(new Action(ShowStaleReminder));
+        }
+        catch
+        {
+            // The form is closing; nothing to show.
+        }
+    }
+
+    private void ShowStaleReminder()
+    {
+        if (IsDisposed) return;
+        var dueMs = _staleReminderDueMs;
+        var title = _staleReminderTitle;
+        var message = _staleReminderMessage;
+        try { _staleReminderTimer?.Dispose(); } catch { /* one shot */ }
+        _staleReminderTimer = null;
+        if (dueMs == 0 || string.IsNullOrWhiteSpace(title)) return;
+        SaveLastRemindedDueMs(dueMs);
+        NotifyUser(title, message);
+    }
+
+    /// <summary>The stale moment of the last collection that was already reminded.</summary>
+    private long LoadLastRemindedDueMs()
+    {
+        if (_staleReminderStateLoaded) return _staleReminderNotifiedFor;
+        _staleReminderStateLoaded = true;
+        try
+        {
+            if (!File.Exists(StaleReminderStateFile)) return _staleReminderNotifiedFor;
+            using var document = JsonDocument.Parse(File.ReadAllText(StaleReminderStateFile));
+            if (document.RootElement.TryGetProperty("lastRemindedDueAtMs", out var value)
+                && value.TryGetInt64(out var ms))
+                _staleReminderNotifiedFor = ms;
+        }
+        catch
+        {
+            // A missing or unreadable marker only means nothing was reminded yet.
+        }
+        return _staleReminderNotifiedFor;
+    }
+
+    private void SaveLastRemindedDueMs(long dueMs)
+    {
+        _staleReminderNotifiedFor = dueMs;
+        _staleReminderStateLoaded = true;
+        try
+        {
+            File.WriteAllText(StaleReminderStateFile,
+                JsonSerializer.Serialize(new { lastRemindedDueAtMs = dueMs }));
+        }
+        catch
+        {
+            // Losing the marker would only mean one repeat reminder after a restart.
         }
     }
 
