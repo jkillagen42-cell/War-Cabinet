@@ -20,7 +20,7 @@ Written 2026-12-21 (UTC) for the next operator, to run on `CHUCK_FINNLEY`
   If "r2" is a local build on `CHUCK_FINNLEY`, compare it against this commit
   before using it.
 - Working branch: `freebuff/5537a9b1dd0d67ba807430f5`
-- Commit: `COMMIT_HASH_PLACEHOLDER`
+- Implementation commit: `0c04388` (the small handoff-update commit follows it on the same branch; final branch tip is reported in the delivery report)
 
 ## What changed
 
