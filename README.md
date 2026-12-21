@@ -28,10 +28,12 @@ account, SideStore, subscription or paid API. See [docs/PWA.md](docs/PWA.md).
 the same web app hosted by a native WebView2 window, with native dialogs,
 backups and Windows OCR. See [docs/WINDOWS-DESKTOP.md](docs/WINDOWS-DESKTOP.md).
 
-The current release being prepared is **1.3.0** (First Run, diagnostics export,
-manual orders, native round interchange): see
-[docs/RELEASE-1.3.0.md](docs/RELEASE-1.3.0.md). It is also the first War Cabinet
-package registered for signed delivery through NOMAD-Relay.
+The current release being prepared is **1.4.0** (Capture Intelligence in the
+Game Sidebar, manual scrolling capture sessions, World Herald history, Action
+Review evidence and the official combat rules audit): see
+[docs/CAPTURE-INTELLIGENCE.md](docs/CAPTURE-INTELLIGENCE.md) and
+[docs/COMBAT-AUDIT.md](docs/COMBAT-AUDIT.md). The 1.3.0 release notes remain in
+[docs/RELEASE-1.3.0.md](docs/RELEASE-1.3.0.md).
 
 
 

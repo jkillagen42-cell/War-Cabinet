@@ -5,6 +5,7 @@
 // Campaign data lives in this browser's localStorage; nothing is sent anywhere.
 
 import * as engine from "./engine.js";
+import * as capture from "./capture.js";
 import { connectFromHost } from "./backend.js";
 import { native } from "./native.js";
 import { createInterchangeDocument, parseCampaignImport } from "./interchange.js";
@@ -14,13 +15,13 @@ const STORE_KEY = "warCabinet.web.v1";
 const PUBLIC_URL = "https://jkillagen42-cell.github.io/war-cabinet-app/";
 const RELEASES_URL = "https://github.com/jkillagen42-cell/war-cabinet-app/releases";
 
-let APP_VERSION = "1.3.0";
+let APP_VERSION = "1.4.0";
 let catalogue = new engine.UnitCatalogue();
 
 const TABS = [
   { id: "command", label: "Command", glyph: "★" },
   { id: "cabinet", label: "Cabinet", glyph: "♟" },
-  { id: "orders", label: "Orders", glyph: "☰" },
+  { id: "orders", label: "Action Review", glyph: "☰" },
   { id: "intel", label: "Intel", glyph: "◉" },
   { id: "combat", label: "Combat", glyph: "⚔" },
   { id: "digest", label: "Digest", glyph: "▤" },
@@ -28,6 +29,7 @@ const TABS = [
 
 const NAV_ITEMS = [
   ...TABS,
+  { id: "capture", label: "Capture Intelligence", glyph: "◈" },
   { id: "changes", label: "Change Review", glyph: "⇄" },
   { id: "map", label: "Strategic Map", glyph: "◇" },
   { id: "settings", label: "Settings", glyph: "⚙" },
@@ -57,6 +59,12 @@ const ui = {
     candidates: [],
     result: null,
     comparison: null,
+  },
+  capture: {
+    windows: [], selectedHandle: null, windowError: "", busy: false, refreshing: false,
+    queue: null, queueState: null, session: null, lastFrame: null,
+    text: "", panelOverride: "Auto", heraldDate: "", editingFactId: null,
+    editValue: "", editSubject: "", editNote: "", message: "",
   },
   toastTimer: null,
   backend: {
@@ -216,7 +224,7 @@ function newCampaign(name, doctrine) {
     createdAt: now, updatedAt: now,
     provinces: [], armies: [], intel: [], economy: null, production: [],
     research: [], diplomacy: [], market: [], objectives: [], lastCollection: null,
-    briefing: null,
+    herald: [], captureSessions: [], briefing: null,
   };
 }
 
@@ -361,6 +369,17 @@ function renderShell() {
         h("span", { class: "nav-label", text: item.label }),
         badge ? h("span", { class: "nav-badge", text: badge }) : null));
     }
+    // Capture Intelligence in the Game Sidebar: a quick card that always
+    // shows the selected window and the active manual session.
+    const captureState = ui.capture;
+    const activeSession = captureState.session;
+    sidebar.append(h("div", { class: "sidebar-capture" },
+      h("div", { class: "overline", text: "Capture Intelligence" }),
+      h("div", { class: "tiny", text: native.hasNativeHost
+        ? (captureState.selectedHandle ? `Window selected · ${activeSession ? `${activeSession.frames.length} frame(s)` : "no session"}` : "Choose a game window")
+        : "Manual text sessions available" }),
+      h("button", { class: "brass", onclick: () => go("capture") }, "Open Capture"),
+      activeSession ? h("button", { class: "quiet", onclick: () => captureSelectedWindow() }, "Capture Window") : null));
     sidebar.append(h("div", { class: "sidebar-foot tiny", text: `War Cabinet ${APP_VERSION}` }));
   }
 
@@ -380,6 +399,7 @@ function go(tab) {
   ui.tab = tab;
   if (tab !== "orders") ui.orderDetailId = null;
   if (tab !== "intel") { ui.dossierProvinceId = null; ui.dossierArmyId = null; }
+  if (tab === "capture" && native.hasNativeHost && ui.capture.windows.length === 0 && !ui.capture.refreshing) refreshCaptureWindows();
   if (tab === "command" && isBackendConnected()) refreshCollection(false).catch(() => {});
   render();
   window.scrollTo(0, 0);
@@ -402,7 +422,7 @@ function render() {
   const renderers = {
     command: commandView, cabinet: cabinetView, orders: ordersView,
     intel: intelView, combat: combatView, digest: digestView, settings: settingsView,
-    map: mapView, diagnostics: diagnosticsView, changes: changesView,
+    map: mapView, diagnostics: diagnosticsView, changes: changesView, capture: captureView,
   };
   view.append((renderers[ui.tab] ?? commandView)());
   renderRail(campaign);
@@ -1134,6 +1154,7 @@ function recordOutcome(id, outcome) {
 }
 
 function orderDetailView(order) {
+  const campaign = activeCampaign();
   const fragment = document.createDocumentFragment();
   const expired = order.status === "Pending" && order.expiresAt && Date.now() > engine.toMs(order.expiresAt);
   fragment.append(panel(order.title, order.status, {},
@@ -1157,6 +1178,34 @@ function orderDetailView(order) {
   fragment.append(panel("Reasoning", null, {},
     h("div", { class: "small secondary", text: order.reasoning || "Not stated." }),
     h("div", { class: "tiny", text: order.evidence.length ? `Rests on ${order.evidence.length} recorded observation${order.evidence.length === 1 ? "" : "s"}.` : "No specific observation is cited for this order." })));
+
+  const review = engine.buildActionReview(campaign, order);
+  fragment.append(panel("Supporting Records", "Action Review", { status: review.records.length ? "sound" : "unknown" },
+    h("div", { class: "tiny", text: "Records, captured facts and screenshots behind this recommendation. Read-only: nothing here changes an observation." }),
+    review.records.length === 0
+      ? h("div", { class: "small muted", text: "No record or captured fact supports this recommendation yet. Capture the relevant game panel or collect intelligence first." })
+      : review.records.slice(0, 12).map((record) => h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, `${record.title} `, h("span", { class: "badge unknown", text: record.kind.toUpperCase() })),
+          h("div", { class: "tiny", text: String(record.detail ?? "").slice(0, 220) }),
+          h("div", { class: "tiny", text: record.observedAt ? `Observed ${formatDate(record.observedAt)}` : "Observation time not recorded" })))),
+    review.screenshots.length ? divider() : null,
+    review.screenshots.length ? h("div", { class: "overline", text: "Screenshots" }) : null,
+    review.screenshots.length ? h("div", { class: "capture-thumbs" }, ...review.screenshots.slice(0, 6).map((shot) => h("figure", { class: "capture-thumb" },
+      h("img", { src: shot.image, alt: `Captured ${shot.panel} at ${formatDate(shot.capturedAt)}`, loading: "lazy" }),
+      h("figcaption", { class: "tiny", text: `${shot.panel} · ${formatDate(shot.capturedAt)}` })))) : null));
+  fragment.append(panel("Uncertainty and Missing Information", "Action Review", { status: review.missing.length ? "caution" : "sound" },
+    labelled("Confidence", `${review.uncertainty.label} (${Math.round(review.uncertainty.confidence * 100)}%)`),
+    h("div", { class: "small secondary", text: review.uncertainty.note }),
+    review.missing.length
+      ? h("div", { class: "missing-list" }, ...review.missing.slice(0, 10).map((item) => h("div", { class: "missing-row tiny", text: item })))
+      : h("div", { class: "tiny", text: "No missing information was detected for this recommendation." }),
+    divider(),
+    h("div", { class: "overline", text: "Applicable Rules" }),
+    ...review.rules.map((rule) => h("div", { class: "row" },
+      h("div", { class: "grow" },
+        h("div", { class: "title" }, `${rule.title} `, h("span", { class: `badge ${rule.status === "verified" ? "sound" : rule.status === "mismatch" ? "critical" : "caution"}`, text: rule.status.toUpperCase() })),
+        h("div", { class: "tiny", text: String(rule.official).slice(0, 220) }))))));
 
   if (order.commanderNote) {
     fragment.append(panel("Your Note", "Supreme Commander", {}, h("div", { class: "small", text: order.commanderNote })));
@@ -1960,8 +2009,27 @@ function combatView() {
         h("button", { class: "quiet", onclick: () => { combat.candidates = []; combat.comparison = null; render(); } }, "Clear Candidates"),
       ),
       comparisonRows,
-      combat.comparison ? h("div", { class: "tiny", text: `Same defender, stance, 400 iterations and seed ${engine.COMPARISON_SEED} for every candidate, so the comparison can be re-run and audited.` }) : null));
+      combat.comparison ? h("div", { class: "tiny", text: `Same defender, stance, 400 iterations and seed ${engine.COMPARISON_SEED} for every candidate, so the comparison can be re-run and audited.` }) : null    ));
   }
+
+  const audit = engine.COMBAT_AUDIT ?? [];
+  fragment.append(panel("Combat Rules Audit", `Official Call of War wiki · verified ${engine.AUDIT_VERIFIED_DATE}`, { status: audit.some((item) => item.status === "mismatch") ? "caution" : "unknown" },
+    h("div", { class: "small secondary", text: "Checked against wiki.callofwar.com COMBAT, UNITS, DOCTRINES and TERRAIN. Unknown official values are marked unknown and are not filled in. Supremacy 1914 rules are kept separate." }),
+    h("div", { class: "figures" },
+      figure("Verified", engine.AUDIT_SUMMARY?.verified ?? 0, "rules"),
+      figure("Mismatch", engine.AUDIT_SUMMARY?.mismatch ?? 0, "known", (engine.AUDIT_SUMMARY?.mismatch ?? 0) > 0 ? "caution" : null),
+      figure("Unknown", engine.AUDIT_SUMMARY?.unknown ?? 0, "official value", "unknown"),
+      figure("Not modelled", engine.AUDIT_SUMMARY?.notModelled ?? 0, "scope")),
+    ...audit.map((item) => h("div", { class: "row" },
+      h("div", { class: "grow" },
+        h("div", { class: "title" }, `${item.title} `, h("span", { class: `badge ${item.status === "verified" ? "sound" : item.status === "mismatch" ? "critical" : "caution"}`, text: item.status.toUpperCase() })),
+        h("div", { class: "tiny", text: `Official: ${item.official}` }),
+        h("div", { class: "tiny", text: `Engine: ${item.engine}` })))),
+    divider(),
+    h("div", { class: "overline", text: "Official sources" }),
+    ...(engine.OFFICIAL_SOURCES ?? []).map((source) => h("div", { class: "tiny" },
+      h("button", { class: "link", onclick: () => window.open(source.url, "_blank", "noopener") }, source.title),
+      ` · verified ${source.verifiedAt}`))));
   return fragment;
 }
 
@@ -3771,6 +3839,331 @@ function renderRail(campaign) {
       h("div", { class: "row-buttons" },
         h("button", { class: "quiet", onclick: () => refreshDiagnostics(true) }, "Refresh"),
         h("button", { class: "quiet", onclick: () => go("diagnostics") }, "Open diagnostics"))));
+}
+
+// MARK: - Capture Intelligence
+
+function ensureCaptureQueue() {
+  if (!ui.capture.queue) {
+    ui.capture.queue = capture.createOcrQueue({
+      analyze: (job) => analyzeCaptureJob(job),
+      onChange: (state) => { ui.capture.queueState = state; render(); },
+      maxQueue: capture.MAX_QUEUED_OCR_JOBS,
+      maxActive: 1,
+    });
+  } else {
+    ui.capture.queueState = ui.capture.queue.state();
+  }
+  return ui.capture.queue;
+}
+
+function startCaptureSession() {
+  const campaign = activeCampaign();
+  const heraldDate = ui.capture.heraldDate.trim() || null;
+  ui.capture.session = capture.createCaptureSession({
+    campaignId: campaign?.id ?? null,
+    panel: ui.capture.panelOverride,
+    title: ui.capture.panelOverride === "World Herald" && heraldDate ? `World Herald ${heraldDate}` : "",
+    heraldDate,
+  });
+  ui.capture.editingFactId = null;
+  ui.capture.lastFrame = null;
+  persistCaptureSession();
+  return ui.capture.session;
+}
+
+function persistCaptureSession() {
+  const campaign = activeCampaign();
+  if (!campaign || !ui.capture.session) return;
+  campaign.captureSessions = Array.isArray(campaign.captureSessions) ? campaign.captureSessions : [];
+  const copy = JSON.parse(JSON.stringify(ui.capture.session));
+  const index = campaign.captureSessions.findIndex((item) => item.id === copy.id);
+  if (index >= 0) campaign.captureSessions[index] = copy; else campaign.captureSessions.push(copy);
+  saveStore();
+}
+
+async function analyzeCaptureJob(job) {
+  const campaign = activeCampaign();
+  if (!campaign) throw new Error("Open a round before capturing intelligence.");
+  let lines = job.lines;
+  let ocrMs = null;
+  if ((!lines || lines.length === 0) && job.screenshot) {
+    if (!native.hasNativeHost) throw new Error("Window capture and Windows OCR need the Windows desktop app.");
+    const ocr = await native.ocrImage(job.screenshot);
+    lines = ocr?.lines ?? [];
+    ocrMs = ocr?.ms ?? null;
+  }
+  if (!ui.capture.session || ui.capture.session.state !== "active") startCaptureSession();
+  const outcome = capture.analyzeCaptureText(ui.capture.session, {
+    lines: lines ?? [],
+    screenshot: job.screenshot || null,
+    capturedAt: job.capturedAt || Date.now(),
+    doctrine: campaign.nation?.doctrine || "Allies",
+    catalogue,
+    panelOverride: job.panelOverride || (ui.capture.panelOverride !== "Auto" ? ui.capture.panelOverride : null),
+    source: job.source || "Capture",
+    unreadableFields: job.unreadableFields || [],
+  });
+  ui.capture.lastFrame = { ...outcome, ocrMs, source: job.source || "Capture" };
+  persistCaptureSession();
+  render();
+  return outcome;
+}
+
+async function refreshCaptureWindows() {
+  if (!native.hasNativeHost) { ui.capture.windowError = "Window capture is available in the Windows desktop app only."; render(); return; }
+  ui.capture.refreshing = true;
+  ui.capture.windowError = "";
+  render();
+  try {
+    const result = await native.captureWindows();
+    ui.capture.windows = result?.windows ?? [];
+    const preferred = ui.capture.windows.find((item) => /call of war/i.test(item.title)) ?? ui.capture.windows[0] ?? null;
+    if (!ui.capture.selectedHandle || !ui.capture.windows.some((item) => item.handle === ui.capture.selectedHandle)) {
+      ui.capture.selectedHandle = preferred ? preferred.handle : null;
+    }
+  } catch (error) {
+    ui.capture.windowError = String(error?.message || error);
+  } finally {
+    ui.capture.refreshing = false;
+    render();
+  }
+}
+
+async function captureSelectedWindow() {
+  if (!native.hasNativeHost) { toast("Window capture is available in the Windows desktop app only."); return; }
+  if (!ui.capture.selectedHandle) { toast("Choose a game window first."); return; }
+  if (!ui.capture.session || ui.capture.session.state !== "active") startCaptureSession();
+  ui.capture.busy = true;
+  ui.capture.message = "Capturing the selected window…";
+  render();
+  try {
+    const result = await native.captureWindow(ui.capture.selectedHandle);
+    if (!result?.ok) throw new Error(result?.error || "The window could not be captured.");
+    const queue = ensureCaptureQueue();
+    const job = {
+      screenshot: result.dataUrl,
+      source: result.title || "Window capture",
+      capturedAt: Date.parse(result.capturedAt) || Date.now(),
+      panelOverride: ui.capture.panelOverride !== "Auto" ? ui.capture.panelOverride : null,
+    };
+    ui.capture.message = `Frame queued for async analysis (${result.width}×${result.height}).`;
+    queue.enqueue(job).catch((error) => { ui.capture.message = String(error?.message || error); render(); });
+  } catch (error) {
+    ui.capture.message = String(error?.message || error);
+    toast(ui.capture.message);
+  } finally {
+    ui.capture.busy = false;
+    render();
+  }
+}
+
+function addCaptureTextFrame() {
+  const campaign = activeCampaign();
+  if (!campaign) return;
+  const lines = ui.capture.text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length === 0) { toast("Paste the recognised text for one frame first."); return; }
+  if (!ui.capture.session || ui.capture.session.state !== "active") startCaptureSession();
+  const queue = ensureCaptureQueue();
+  const job = {
+    lines,
+    source: "Pasted text",
+    capturedAt: Date.now(),
+    panelOverride: ui.capture.panelOverride !== "Auto" ? ui.capture.panelOverride : null,
+  };
+  ui.capture.message = "Frame queued for analysis.";
+  queue.enqueue(job).then(() => { ui.capture.text = ""; render(); }).catch((error) => { ui.capture.message = String(error?.message || error); render(); });
+  render();
+}
+
+function saveFactCorrection(factId) {
+  const session = ui.capture.session;
+  if (!session) return;
+  capture.correctFact(session, factId, {
+    value: ui.capture.editValue,
+    subject: ui.capture.editSubject,
+    note: ui.capture.editNote,
+  });
+  ui.capture.editingFactId = null;
+  persistCaptureSession();
+  render();
+}
+
+function applyCaptureSession() {
+  const campaign = activeCampaign();
+  if (!campaign || !ui.capture.session) return;
+  const applied = capture.applySessionToCampaign(ui.capture.session, campaign);
+  persistAndRender();
+  toast(`Applied ${applied} record${applied === 1 ? "" : "s"} from the capture session.`);
+}
+
+function captureView() {
+  const campaign = activeCampaign();
+  const fragment = document.createDocumentFragment();
+  const state = ui.capture;
+  const session = state.session;
+  const host = native.hasNativeHost;
+  ensureCaptureQueue();
+  const queue = state.queueState || { active: 0, pending: 0, dropped: 0, completed: 0, failed: 0 };
+
+  // 1. Window capture (Windows desktop only).
+  const windowChildren = [
+    h("div", { class: "small secondary", text: host
+      ? "Pick the Call of War window, then capture it. Capture only takes a screenshot of the selected window; nothing is clicked, typed or sent to the game."
+      : "Window capture is Windows-only. In this browser session you can still paste recognised text into a manual capture session below. The Windows desktop app captures the selected game window." }),
+  ];
+  if (host) {
+    const options = state.windows.map((item) => [String(item.handle), `${item.title} — ${item.process} (${item.width}×${item.height})`]);
+    windowChildren.push(h("div", { class: "form-row" },
+      state.windows.length
+        ? selectFrom(options, state.selectedHandle === null ? "" : String(state.selectedHandle), (value) => { state.selectedHandle = Number(value); render(); }, { "aria-label": "Game window" })
+        : h("div", { class: "small muted", text: "No windows listed yet. Choose Refresh windows." }),
+      h("button", { class: "quiet", disabled: state.refreshing, onclick: () => refreshCaptureWindows() }, state.refreshing ? "Refreshing…" : "Refresh windows")));
+    windowChildren.push(h("div", { class: "row-buttons" },
+      h("button", { class: "brass", disabled: state.busy || !state.selectedHandle, onclick: () => captureSelectedWindow() }, state.busy ? "Capturing…" : "Capture Selected Window"),
+      h("button", { class: "quiet", disabled: !state.selectedHandle, onclick: () => { if (!state.session) startCaptureSession(); render(); } }, state.session ? "Session active" : "Start session for window")));
+  }
+  if (state.windowError) windowChildren.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: state.windowError }));
+  if (state.message) windowChildren.push(h("div", { class: "tiny", text: state.message }));
+  windowChildren.push(h("div", { class: "tiny", text: `Background OCR queue: ${queue.active} running · ${queue.pending} waiting · ${queue.completed} done · ${queue.dropped} dropped (limit ${capture.MAX_QUEUED_OCR_JOBS} waiting, one job at a time).` }));
+  if (state.lastFrame) {
+    const last = state.lastFrame;
+    if (last.skipped) {
+      windowChildren.push(h("div", { class: "tiny", text: "The last frame was identical to an earlier frame in this session and was skipped." }));
+    } else if (last.kind === "Unrecognised" || !last.result) {
+      windowChildren.push(h("div", { class: "small", style: "color:var(--signal-amber)", text: "Panel not recognised. Choose the panel yourself in the session options and capture again." }));
+    } else {
+      windowChildren.push(divider());
+      windowChildren.push(h("div", { class: "small", text: `${last.kind}: ${last.added} new fact(s), ${last.duplicates} duplicate(s) removed${last.ocrMs ? ` · OCR ${last.ocrMs} ms` : ""}.` }));
+      if (last.frame?.ambiguous) windowChildren.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: `Classifier read this as ${last.frame.classifier}, which is ambiguous. Check the panel choice before applying.` }));
+      if (last.result.unreadableFields?.length) windowChildren.push(h("div", { class: "tiny", style: "color:var(--signal-amber)", text: last.result.unreadableFields.join(" · ") }));
+    }
+  }
+  fragment.append(panel("Capture Intelligence", host ? "Game Sidebar · Windows window capture" : "Game Sidebar · manual sessions", { status: host ? "sound" : "unknown" }, ...windowChildren));
+
+  // 2. Manual capture session for scrolling panels.
+  const sessionChildren = [];
+  sessionChildren.push(h("div", { class: "small secondary", text: "Use a manual session when a panel scrolls: capture a frame, scroll, capture again. Overlapping rows are deduplicated, screenshots and timestamps are kept, and corrections keep the original reading." }));
+  const panelOptions = [["Auto", "Auto-detect panel"], ...engine.PANEL_KINDS.filter((kind) => kind !== "Unrecognised").map((kind) => [kind, kind])];
+  sessionChildren.push(h("div", { class: "form-grid three" },
+    h("label", { class: "field" }, "Panel", selectFrom(panelOptions, state.panelOverride, (value) => {
+      state.panelOverride = value;
+      if (state.session) state.session.panel = value;
+      render();
+    })),
+    h("label", { class: "field" }, "World Herald day (manual)", (() => {
+      const input = h("input", { type: "text", placeholder: "Day 14 or 1941-06-22", value: state.heraldDate, "aria-label": "World Herald day" });
+      input.addEventListener("input", (event) => { state.heraldDate = event.target.value; if (state.session) state.session.heraldDate = event.target.value.trim() || null; });
+      return input;
+    })()),
+    h("label", { class: "field" }, "Session", h("div", { class: "row" },
+      h("span", { class: `badge ${session?.state === "active" ? "sound" : session ? "unknown" : "unknown"}`, text: session ? session.state.toUpperCase() : "NONE" }),
+      !session ? h("button", { class: "brass", onclick: () => { startCaptureSession(); render(); } }, "Start Session")
+        : session.state === "active" ? h("button", { class: "quiet", onclick: () => { capture.endCaptureSession(session, Date.now()); persistCaptureSession(); render(); toast("Capture session ended."); } }, "End Session")
+          : h("button", { class: "quiet", onclick: () => { state.session = null; state.lastFrame = null; render(); } }, "Close Session")))));
+  let analyzeButton = null;
+  const textarea = h("textarea", {
+    placeholder: "Paste the recognised text of one frame (Windows OCR result, Live Text copy, or test fixture).",
+    oninput: (event) => {
+      state.text = event.target.value;
+      if (analyzeButton) analyzeButton.disabled = !state.text.trim();
+    },
+  });
+  textarea.value = state.text;
+  sessionChildren.push(textarea);
+  analyzeButton = h("button", { class: "brass", disabled: !state.text.trim(), onclick: () => addCaptureTextFrame() }, "Analyze Text as Frame");
+  sessionChildren.push(h("div", { class: "row-buttons" },
+    analyzeButton,
+    session && session.facts.some((fact) => !fact.removed) ? h("button", { class: "green", onclick: () => applyCaptureSession() }, "Apply Session to Round") : null));
+  if (session) {
+    const summary = capture.summaryOf(session);
+    sessionChildren.push(divider());
+    sessionChildren.push(h("div", { class: "figures" },
+      figure("Frames", summary.frames, "captured"),
+      figure("Facts", summary.facts, "unique"),
+      figure("Duplicates", summary.duplicatesRemoved, "removed"),
+      figure("Corrections", summary.corrections, "recorded"),
+      figure("Screenshots", summary.screenshots, "kept"),
+      figure("Unreadable", summary.unreadable, "fields", summary.unreadable ? "caution" : null)));
+    if (session.frames.length) {
+      sessionChildren.push(h("div", { class: "overline", text: "Frames (screenshots and timestamps)" }));
+      sessionChildren.push(h("div", { class: "capture-thumbs" }, ...session.frames.slice().reverse().map((frame) => h("figure", { class: "capture-thumb" },
+        frame.screenshot ? h("img", { src: frame.screenshot, alt: `Frame ${frame.panel}`, loading: "lazy" }) : h("div", { class: "capture-thumb-placeholder tiny", text: "No screenshot" }),
+        h("figcaption", { class: "tiny", text: `${frame.panel} · ${formatDate(frame.capturedAt)} · +${frame.added} new / ${frame.duplicates} dup` })))));
+    }
+    if (session.facts.some((fact) => !fact.removed)) {
+      sessionChildren.push(h("div", { class: "overline", text: "Extracted facts (editable corrections)" }));
+      for (const fact of session.facts.filter((item) => !item.removed).slice().reverse()) {
+        if (state.editingFactId === fact.id) {
+          const valueInput = h("input", { type: "text", value: state.editValue, oninput: (event) => { state.editValue = event.target.value; }, "aria-label": "Corrected value" });
+          const subjectInput = h("input", { type: "text", value: state.editSubject, oninput: (event) => { state.editSubject = event.target.value; }, "aria-label": "Corrected subject" });
+          const noteInput = h("input", { type: "text", value: state.editNote, placeholder: "Correction note", oninput: (event) => { state.editNote = event.target.value; }, "aria-label": "Correction note" });
+          sessionChildren.push(h("div", { class: "row" },
+            h("div", { class: "grow" },
+              h("div", { class: "title", text: `${fact.kind} · ${fact.subject}` }),
+              h("div", { class: "form-grid three" }, subjectInput, valueInput, noteInput)),
+            h("div", { class: "row-buttons" },
+              h("button", { class: "green", onclick: () => saveFactCorrection(fact.id) }, "Save"),
+              h("button", { class: "quiet", onclick: () => { state.editingFactId = null; render(); } }, "Cancel"))));
+        } else {
+          sessionChildren.push(h("div", { class: "row" },
+            h("div", { class: "grow" },
+              h("div", { class: "title" }, `${fact.subject}${fact.attribute ? ` · ${fact.attribute}` : ""} `, h("span", { class: "badge unknown", text: fact.kind.toUpperCase() }), fact.corrected ? h("span", { class: "badge caution", text: "CORRECTED" }) : null),
+              h("div", { class: "tiny", text: `${fact.value}${fact.date ? ` · ${fact.date}` : fact.day ? ` · ${fact.day}` : ""}${fact.corrected && fact.originalValue !== null ? ` · was ${fact.originalValue}` : ""}${fact.correctionNote ? ` · ${fact.correctionNote}` : ""}` }),
+              h("div", { class: "tiny", text: `Captured ${formatDate(fact.observedAt)} · ${fact.provenance}` })),
+            h("div", { class: "row-buttons" },
+              h("button", { class: "quiet", onclick: () => { state.editingFactId = fact.id; state.editValue = String(fact.value ?? ""); state.editSubject = fact.subject ?? ""; state.editNote = fact.correctionNote || ""; render(); } }, "Correct"),
+              h("button", { class: "quiet", onclick: () => { capture.removeFact(session, fact.id); persistCaptureSession(); render(); } }, "Remove"))));
+        }
+      }
+    }
+  }
+  fragment.append(panel("Manual Capture Session", "Scrolling panels · deduplicate · correct", { status: session?.state === "active" ? "caution" : "unknown" }, ...sessionChildren));
+
+  // 3. World Herald history kept separate from current army strength.
+  const herald = Array.isArray(campaign.herald) ? campaign.herald : [];
+  const casualtyTotal = herald.reduce((sum, entry) => sum + (Number(entry.casualties) || 0), 0);
+  const heraldChildren = [
+    h("div", { class: "small secondary", text: "World Herald entries are historical losses only. They never change current army strength, which comes only from observed army panels." }),
+    h("div", { class: "figures" },
+      figure("Entries", herald.length, "history"),
+      figure("Casualties", engine.StrategyRules.compactFigure(casualtyTotal), "sum recorded"),
+      figure("Days", new Set(herald.map((entry) => entry.date || entry.day).filter(Boolean)).size, "dated")),
+  ];
+  if (herald.length === 0) {
+    heraldChildren.push(h("div", { class: "small muted", text: "No World Herald history on file. Choose World Herald above, set the day manually, then capture or paste each scrolled frame. Historical losses stay here, separate from armies." }));
+  } else {
+    heraldChildren.push(divider());
+    for (const entry of herald.slice(-40).reverse()) {
+      const losses = Object.entries(entry.unitLosses ?? {}).map(([unit, count]) => `${unit} ×${count}`).join(", ");
+      heraldChildren.push(h("div", { class: "row" },
+        h("div", { class: "grow" },
+          h("div", { class: "title" }, `${entry.kind.toUpperCase()} `, h("span", { class: "tiny", text: `${entry.date || entry.day || "date not read"}${entry.countries?.length ? ` · ${entry.countries.join(", ")}` : ""}` })),
+          h("div", { class: "tiny", text: entry.text }),
+          losses ? h("div", { class: "tiny", text: `Unit losses: ${losses}` }) : null,
+          entry.province ? h("div", { class: "tiny", text: `Province: ${entry.province}` }) : null,
+          entry.casualties !== null && entry.casualties !== undefined ? h("div", { class: "tiny", text: `Casualties: ${entry.casualties}` }) : null,
+          entry.corrected ? h("div", { class: "tiny", style: "color:var(--signal-amber)", text: `Corrected${entry.correctionNote ? `: ${entry.correctionNote}` : ""}` }) : null),
+        h("span", { class: "badge unknown", text: entry.kind.toUpperCase() })));
+    }
+    heraldChildren.push(h("button", { class: "danger", onclick: () => { campaign.herald = []; persistAndRender(); } }, "Clear World Herald History"));
+  }
+  fragment.append(panel("World Herald", "Historical losses · separate from current armies", { status: herald.length ? "sound" : "unknown" }, ...heraldChildren));
+
+  // 4. Saved capture sessions on this round.
+  const saved = Array.isArray(campaign.captureSessions) ? campaign.captureSessions : [];
+  fragment.append(panel("Capture Sessions on File", `${saved.length} session${saved.length === 1 ? "" : "s"}`, {},
+    saved.length === 0
+      ? h("div", { class: "small muted", text: "No capture session has been saved to this round yet." })
+      : saved.slice().reverse().map((item) => {
+        const summary = capture.summaryOf(item);
+        return h("div", { class: "row" },
+          h("div", { class: "grow" },
+            h("div", { class: "title", text: item.title || "Capture session" }),
+            h("div", { class: "tiny", text: `${formatDate(item.startedAt)}${item.endedAt ? ` → ${formatDate(item.endedAt)}` : " · active"} · ${summary.frames} frame(s) · ${summary.facts} fact(s) · ${summary.screenshots} screenshot(s) · ${summary.duplicatesRemoved} duplicate(s) · ${summary.corrections} correction(s)` })),
+          h("span", { class: `badge ${item.state === "active" ? "caution" : "sound"}`, text: (item.state || "saved").toUpperCase() }));
+      })));
+  return fragment;
 }
 
 // MARK: - Start

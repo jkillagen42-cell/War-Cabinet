@@ -9,6 +9,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as engine from "../engine.js";
+import * as capture from "../capture.js";
+import * as rulesAudit from "../rules-audit.js";
 import { createInterchangeDocument, parseCampaignImport } from "../interchange.js";
 import { buildDiagnosticsExport, diagnosticsFilename } from "../diagnostics.js";
 
@@ -1110,6 +1112,140 @@ section("Native bridge protocol");
   delete globalThis.window;
   const browserModule = await import("../native.js?browser=1");
   check(browserModule.native.hasNativeHost === false, "no native host in the browser");
+}
+
+// MARK: Capture Intelligence, World Herald and rules audit
+
+section("Capture Intelligence and World Herald");
+{
+  check(engine.classifyPanel(["World Herald", "Day 14", "Battle of Reims", "France lost 120 Infantry"]).kind === "World Herald", "World Herald panel is recognised");
+  check(engine.classifyPanel(["Coalition members", "Coalition leader: Germany", "Shared Map"]).kind === "Coalition", "Coalition panel is recognised");
+  check(engine.classifyPanel(["Province Administration", "Bavaria", "Governor", "Resistance", "Morale 72%"]).kind === "Province Administration", "Province Administration panel is recognised");
+  check(engine.classifyPanel(["Diplomacy", "Coalition", "Right of Way", "Shared Intelligence"]).kind === "Diplomacy", "the existing Diplomacy signature still wins");
+  check(engine.classifyPanel(["Province", "Bavaria", "Morale", "62%"]).kind === "Province", "the existing Province signature still wins");
+
+  const heraldLines = [
+    "World Herald",
+    "Day 14 - 1941-06-22",
+    "Battle of Reims",
+    "France lost 120 Infantry, 30 Light Tank",
+    "Germany lost 45 Infantry",
+    "France captured Reims",
+    "Germany declared war on Soviet Union",
+    "Casualties: 1,250",
+  ];
+  const herald = engine.extract(heraldLines, "World Herald", "Allies", Date.parse("2026-12-21T10:00:00Z"), catalogue);
+  check(herald.herald.length >= 7 && herald.recordCount === herald.herald.length, "World Herald rows are extracted and counted");
+  check(herald.herald.some((row) => row.kind === "battle" && row.province === "Reims"), "battle is extracted");
+  check(herald.herald.some((row) => row.kind === "losses" && row.countries.includes("France") && row.unitLosses.Infantry === 120 && row.unitLosses["Light Tank"] === 30), "unit losses are extracted per country");
+  check(herald.herald.some((row) => row.kind === "capture" && row.countries.includes("France") && row.province === "Reims"), "province capture is extracted");
+  check(herald.herald.some((row) => row.kind === "declaration" && row.countries.includes("Germany") && row.target === "Soviet Union"), "war declaration is extracted");
+  check(herald.herald.some((row) => row.kind === "casualty" && row.casualties === 1250), "casualty total is extracted");
+  check(herald.armies.length === 0, "World Herald losses never become current army records");
+  check(herald.herald.some((row) => row.date === "1941-06-22" || row.day === "Day 14"), "visible date is extracted");
+  const emptyHerald = engine.extract(["World Herald", "nothing here"], "World Herald", "Allies", Date.now(), catalogue);
+  check(emptyHerald.herald.length === 0 && emptyHerald.unreadableFields.length > 0, "an empty World Herald records nothing and says so");
+
+  const coalition = engine.extract(["Coalition members", "Coalition leader: Germany", "France", "Italy", "Shared Map", "Shared Intelligence"], "Coalition", "Allies", Date.now(), catalogue);
+  check(coalition.coalitions.length === 1 && coalition.coalitions[0].leader === "Germany", "coalition leader is extracted");
+  check(coalition.coalitions[0].members.includes("France") && coalition.coalitions[0].members.includes("Italy"), "coalition members are extracted");
+  check(coalition.coalitions[0].sharedMap && coalition.coalitions[0].sharedIntelligence, "coalition shared settings are extracted");
+  check(coalition.diplomacy.every((entry) => entry.relation === "Coalition"), "coalition members link to Coalition relations");
+
+  const admin = engine.extract(["Province Administration", "Bavaria", "Morale 72%", "Industry Level 3", "Infrastructure 2"], "Province Administration", "Allies", Date.now(), catalogue);
+  check(admin.provinces.length === 1 && admin.provinces[0].morale === 72 && admin.provinces[0].buildings.length >= 2, "Province Administration extracts morale and buildings");
+
+  const campaign = makeCampaign("Capture Round");
+  const session = capture.createCaptureSession({ campaignId: campaign.id, panel: "Auto", title: "Herald scroll" });
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const first = capture.analyzeCaptureText(session, { lines: heraldLines, screenshot: tinyPng, capturedAt: Date.parse("2026-12-21T10:00:00Z"), doctrine: "Allies", catalogue, source: "Test window" });
+  check(first.kind === "World Herald" && first.frame.screenshot === tinyPng, "frame keeps its screenshot and recognised panel");
+  check(first.frame.capturedAt === "2026-12-21T10:00:00.000Z", "frame keeps its timestamp");
+  const beforeFacts = session.facts.length;
+  const second = capture.analyzeCaptureText(session, {
+    lines: ["World Herald", "Germany lost 45 Infantry", "France captured Reims", "Italy declared war on Greece"],
+    screenshot: "data:image/png;base64,AAAA", capturedAt: Date.parse("2026-12-21T10:01:00Z"), doctrine: "Allies", catalogue,
+  });
+  check(second.duplicates >= 2 && session.duplicatesRemoved >= 2, "overlapping rows across scrolled frames are deduplicated");
+  check(session.facts.length === beforeFacts + second.added, "only new facts are added to the session");
+  const duplicateFrame = capture.analyzeCaptureText(session, { lines: ["World Herald", "Germany lost 45 Infantry", "France captured Reims", "Italy declared war on Greece"], screenshot: "data:image/png;base64,AAAA", capturedAt: Date.parse("2026-12-21T10:02:00Z"), doctrine: "Allies", catalogue });
+  check(duplicateFrame.skipped === true, "an identical frame is skipped");
+  const mutable = session.facts.find((fact) => fact.kind === "herald" && fact.attribute === "casualty");
+  const original = mutable.value;
+  capture.correctFact(session, mutable.id, { value: "1,500", note: "Fiend re-read" });
+  check(mutable.corrected === true && mutable.originalValue === original && mutable.value === "1,500" && mutable.correctionNote === "Fiend re-read", "a correction keeps the original reading and note");
+  const summary = capture.endCaptureSession(session, Date.parse("2026-12-21T10:05:00Z"));
+  check(summary.frames === 2 && summary.screenshots === 2 && summary.corrections === 1 && summary.duplicatesRemoved >= 2, "session summary counts frames, screenshots, duplicates and corrections");
+  check(session.endedAt === "2026-12-21T10:05:00.000Z" && summary.heraldEntries > 0, "session summary keeps the end timestamp and herald count");
+
+  const applied = capture.applySessionToCampaign(session, campaign, { now: Date.parse("2026-12-21T10:06:00Z") });
+  check(applied > 0 && campaign.herald.length > 0, "applying a session adds World Herald history");
+  check(campaign.armies.length === 0, "applying World Herald history leaves current army strength untouched");
+  check(campaign.captureSessions.some((item) => item.id === session.id && item.frames[0].screenshot === tinyPng), "the session and its screenshots are preserved on the round");
+  const merged = engine.mergeHeraldHistory(campaign, campaign.herald.map((entry) => ({ ...entry })));
+  check(merged === 0 && campaign.herald.length > 0, "re-applying the same herald history adds no duplicates");
+
+  const provinceSession = capture.createCaptureSession({ campaignId: campaign.id, panel: "Province" });
+  capture.analyzeCaptureText(provinceSession, { lines: ["Province", "Bavaria", "Morale", "62%"], screenshot: tinyPng, capturedAt: Date.now(), doctrine: "Allies", catalogue });
+  const provinceSummary = capture.endCaptureSession(provinceSession);
+  check(provinceSummary.facts >= 1 && provinceSummary.panels.Province === 1, "manual capture works for province panels");
+  campaign.captureSessions.push(JSON.parse(JSON.stringify(provinceSession)));
+  capture.applySessionToCampaign(provinceSession, campaign);
+  check(campaign.provinces.some((province) => province.name === "Bavaria" && province.morale === 62), "applying a province session writes the observed province");
+
+  // Action Review links records, captured facts, screenshots, rules and gaps.
+  const provinceId = campaign.provinces[0].id;
+  const order = makeOrder("link", "Army Command", "Pending", { evidence: [provinceId], affectedTargets: ["Bavaria"] });
+  const review = engine.buildActionReview(campaign, order);
+  check(review.records.some((record) => record.id === provinceId), "Action Review resolves supporting records");
+  check(review.capturedCount > 0 && review.screenshots.length > 0, "Action Review links captured facts and screenshots");
+  check(review.rules.length > 0 && review.rules.every((rule) => rule.title && rule.official), "Action Review lists applicable rules");
+  check(review.uncertainty.label && review.uncertainty.note && review.missing.length > 0, "Action Review shows uncertainty and missing information");
+
+  // Background OCR jobs are bounded: one active, three waiting, the rest dropped.
+  let release = null;
+  let activeSeen = 0;
+  const queue = capture.createOcrQueue({ analyze: (job) => new Promise((resolve) => { activeSeen += 1; release = () => resolve(job); }), maxQueue: 3, maxActive: 1 });
+  const jobs = [1, 2, 3, 4].map((value) => queue.enqueue(value).catch((error) => error));
+  await Promise.resolve();
+  check(queue.state().active === 1 && queue.state().pending === 3, "only one OCR job runs and the waiting list is bounded");
+  let rejected = null;
+  try { await queue.enqueue(5); } catch (error) { rejected = error; }
+  check(rejected && /queue is full/i.test(rejected.message) && queue.state().dropped === 1, "a full background OCR queue is refused");
+  while (queue.state().active > 0 || queue.state().pending > 0) {
+    await Promise.resolve();
+    if (release) { const run = release; release = null; run(); }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const results = await Promise.all(jobs);
+  check(results.every((value) => [1, 2, 3, 4].includes(value)) && activeSeen === 4, "queued OCR jobs finish one at a time");
+}
+
+section("Combat rules audit");
+{
+  check(rulesAudit.AUDIT_VERIFIED_DATE === "2026-12-21", "the audit records its verification date");
+  check(rulesAudit.OFFICIAL_SOURCES.every((source) => source.url.startsWith("https://wiki.callofwar.com/") && source.verifiedAt), "every official source is a verified Call of War wiki URL");
+  const sourceIds = new Set(rulesAudit.OFFICIAL_SOURCES.map((source) => source.id));
+  check(rulesAudit.COMBAT_AUDIT.every((item) => item.sourceIds.every((id) => sourceIds.has(id))), "every audit item cites a recorded source");
+  const byId = Object.fromEntries(rulesAudit.COMBAT_AUDIT.map((item) => [item.id, item]));
+  check(byId["combat-interval"].status === "verified" && byId["randomness"].status === "verified" && byId["ten-strongest"].status === "verified", "verified rules are marked verified");
+  check(byId["damage-efficiency-hp"].status === "verified" && byId["home-defense"].status === "verified" && byId["damage-distribution"].status === "verified", "health efficiency, home defence and distribution are checked");
+  check(byId.fortification.status === "unknown" && byId["unit-stat-values"].status === "unknown" && byId.terrain.status === "unknown" && byId.doctrine.status === "unknown", "unpublished values are marked unknown, not filled in");
+  check(byId["unit-destruction"].status === "mismatch" && byId["unit-destruction"].engine.includes("perUnitRemaining"), "the destruction-threshold divergence is recorded");
+  check(byId["speed-range"].status === "not-modelled" && byId["supremacy-1914"].official.includes("Supremacy 1914"), "Supremacy 1914 is kept separate and unmodelled scope is marked");
+  check(rulesAudit.applicableRules("Army Command").includes("ten-strongest") && rulesAudit.applicableRules("Research").includes("doctrine"), "departments map to applicable rules");
+  check(engine.COMBAT_AUDIT.length === rulesAudit.COMBAT_AUDIT.length && engine.AUDIT_SUMMARY.verified >= 7, "the engine re-exports the audit for the interface");
+  const appSource = fs.readFileSync(path.join(root, "app.js"), "utf8");
+  const nativeSource = fs.readFileSync(path.join(root, "native.js"), "utf8");
+  const desktopSource = fs.readFileSync(path.join(root, "../windows/WarCabinet.Desktop/Program.cs"), "utf8");
+  const windowCaptureSource = fs.readFileSync(path.join(root, "../windows/WarCabinet.Desktop/WindowCapture.cs"), "utf8");
+  check(appSource.includes("Capture Intelligence") && appSource.includes("captureView") && appSource.includes("World Herald"), "the app has Capture Intelligence in the sidebar and World Herald support");
+  check(appSource.includes("capture.js") && appSource.includes("buildActionReview") && appSource.includes("Combat Rules Audit"), "the app wires capture, Action Review evidence and the audit panel");
+  check(nativeSource.includes("captureWindows") && nativeSource.includes("captureWindow") && nativeSource.includes("ocrImage"), "the native bridge exposes window capture and image OCR");
+  check(desktopSource.includes('case "captureWindows"') && desktopSource.includes('case "captureWindow"') && desktopSource.includes('case "ocrImage"') && desktopSource.includes("ReadDataUrlWithOcrAsync"), "the Windows host handles capture and OCR requests");
+  check(windowCaptureSource.includes("CopyFromScreen") && windowCaptureSource.includes("EnumWindows") && windowCaptureSource.includes("SetForegroundWindow"), "window capture takes a screenshot of the selected window only");
+  check(!/SendInput|mouse_event|keybd_event|PostMessage|WebView2.*ExecuteScript.*game/i.test(windowCaptureSource), "window capture never sends input or scripts to the game");
+  check(appSource.includes("Autopilot") === false, "Autopilot is not enabled");
 }
 
 console.log("");

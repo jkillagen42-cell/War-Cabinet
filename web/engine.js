@@ -7,7 +7,13 @@
 // function of its inputs — no network, no DOM, no clock except where a date is
 // passed in. The Node test runner imports this module directly.
 
+import { applicableRules, COMBAT_AUDIT, OFFICIAL_SOURCES, AUDIT_SUMMARY, AUDIT_VERIFIED_DATE } from "./rules-audit.js";
+
 export const RULES_VERSION = "cow-1.0";
+
+// The combat audit is re-exported alongside the engine so the interface can
+// show what is verified, unknown and a known divergence.
+export { COMBAT_AUDIT, OFFICIAL_SOURCES, AUDIT_SUMMARY, AUDIT_VERIFIED_DATE };
 
 // MARK: - Constants
 
@@ -67,21 +73,24 @@ export const DEPARTMENT_SHORT = {
 };
 
 export const PANEL_KINDS = [
-  "Resource Bar", "Province", "Army Composition", "Army Info", "Production Queue",
-  "Construction Queue", "Research", "Diplomacy", "Espionage Report", "Market", "Map",
-  "Unrecognised",
+  "Resource Bar", "Province", "Province Administration", "Army Composition", "Army Info",
+  "Production Queue", "Construction Queue", "Research", "Diplomacy", "Coalition",
+  "Espionage Report", "Market", "World Herald", "Map", "Unrecognised",
 ];
 export const PANEL_HINTS = {
   "Resource Bar": "The main map, with the resource bar visible at the top.",
   Province: "A province selected, with its panel open.",
+  "Province Administration": "A province selected, then its administration panel.",
   "Army Composition": "An army selected, with its unit list showing.",
   "Army Info": "An army selected, then the info button for its combat values.",
   "Production Queue": "A city's build menu, with the production queue showing.",
   "Construction Queue": "A city's buildings panel.",
   Research: "The research panel, with a category open.",
   Diplomacy: "The diplomacy list from the More menu.",
+  Coalition: "The coalition panel, with members and leader showing.",
   "Espionage Report": "The espionage Reports tab.",
   Market: "The stock market.",
+  "World Herald": "The World Herald newspaper, scrolled to the day you want.",
   Map: "The map, zoomed out enough to see army markers.",
   Unrecognised: "Any game screen.",
 };
@@ -836,6 +845,9 @@ const SIGNATURES = [
   ["Diplomacy", [["diplomacy", 1.8], ["coalition", 1.6], ["right of way", 1.8], ["shared map", 1.6], ["shared intelligence", 1.8], ["war", 0.8], ["peace", 0.8], ["alliance", 1.2]]],
   ["Espionage Report", [["espionage", 1.8], ["spy", 1.4], ["spies", 1.4], ["agents", 1.2], ["report", 0.8], ["reveal", 1.0]]],
   ["Market", [["market", 1.6], ["offer", 1.2], ["sell", 1.0], ["buy", 1.0], ["price", 1.0], ["trades", 1.0]]],
+  ["Province Administration", [["province administration", 2.6], ["administration", 1.6], ["governor", 1.4], ["resistance", 1.2], ["morale", 1.0], ["buildings", 0.8]]],
+  ["Coalition", [["coalition members", 2.2], ["coalition leader", 2.2], ["coalition chat", 1.8], ["coalition victory", 1.8], ["member limit", 1.6], ["coalition", 1.0]]],
+  ["World Herald", [["world herald", 2.6], ["battle report", 1.6], ["unit losses", 1.8], ["casualties", 1.2], ["province captured", 1.8], ["declared war", 1.6], ["herald", 1.4], ["newspaper", 1.4]]],
   ["Map", [["day", 0.6], ["map", 1.0], ["provinces", 0.8]]],
 ];
 
@@ -867,8 +879,8 @@ export function classifyPanel(lines) {
 function baseResult(panel) {
   return {
     panel, provinces: [], armies: [], economy: null, production: [], intel: [],
-    research: [], diplomacy: [], market: [], unreadableFields: [],
-    recordCount: 0, isEmpty: true,
+    research: [], diplomacy: [], market: [], herald: [], coalitions: [],
+    unreadableFields: [], recordCount: 0, isEmpty: true,
   };
 }
 
@@ -876,7 +888,8 @@ function finalize(result) {
   const economyCount = result.economy ? 1 : 0;
   result.recordCount = result.provinces.length + result.armies.length + economyCount
     + result.production.length + result.intel.length + result.research.length
-    + result.diplomacy.length + result.market.length;
+    + result.diplomacy.length + result.market.length
+    + (result.herald?.length ?? 0) + (result.coalitions?.length ?? 0);
   result.isEmpty = result.recordCount === 0;
   return result;
 }
@@ -900,6 +913,9 @@ export function extract(lines, panel, doctrine, now = Date.now(), catalogue) {
     case "Army Composition":
     case "Army Info": return extractArmy(tokens, doctrine, now, catalogue);
     case "Province": return extractProvince(tokens, now);
+    case "Province Administration": return extractProvince(tokens, now, "Province Administration");
+    case "Coalition": return extractCoalition(tokens, now);
+    case "World Herald": return extractWorldHerald(tokens, now);
     case "Production Queue":
     case "Construction Queue": return extractProduction(tokens, panel, now, catalogue);
     case "Espionage Report": return extractEspionage(tokens, now);
@@ -1002,8 +1018,8 @@ function extractArmy(tokens, doctrine, now, catalogue) {
   return finalize(result);
 }
 
-function extractProvince(tokens, now) {
-  const result = baseResult("Province");
+function extractProvince(tokens, now, panelName = "Province") {
+  const result = baseResult(panelName);
   let morale = null;
   tokens.forEach((token, index) => {
     if (morale !== null) return;
@@ -1272,6 +1288,292 @@ function extractMarket(tokens, now) {
     result.unreadableFields = ["The market panel was recognised but no offers could be read."];
   }
   return finalize(result);
+}
+
+// MARK: - Coalition and World Herald
+
+const COALITION_WORDS = new Set(["coalition", "leader", "members", "member", "founder", "shared", "map", "intelligence", "chat", "victory", "invite", "leave", "disband", "the", "and", "you"]);
+
+function cleanCountryName(line) {
+  return String(line)
+    .replace(/^(coalition|leader|founder|member|members|invited|ally|country|nation)\s*[:\-]\s*/i, "")
+    .replace(/\s*\((leader|member|founder|you)\)\s*$/i, "")
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")
+    .trim();
+}
+
+function extractCoalition(tokens, now) {
+  const result = baseResult("Coalition");
+  const flattened = tokens.flatMap((token) => String(token).split(/[,;]|\s\|\s/)).map((token) => token.trim()).filter(Boolean);
+  let name = null;
+  let leader = null;
+  const members = [];
+  let sharedMap = false;
+  let sharedIntelligence = false;
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (lower.includes("shared map") || lower.includes("auto shared map")) sharedMap = true;
+    if (lower.includes("shared intelligence")) sharedIntelligence = true;
+    const leaderMatch = token.match(/leader\s*[:\-]\s*(.+)/i) || token.match(/^(.+?)\s*\(leader\)/i);
+    if (leaderMatch) {
+      const value = cleanCountryName(leaderMatch[1]);
+      if (value) leader = value;
+    }
+    const nameMatch = token.match(/coalition\s*(?:name)?\s*[:\-]\s*(.+)/i);
+    if (nameMatch && !lower.startsWith("coalition members")) {
+      const value = nameMatch[1].trim();
+      if (value && !COALITION_WORDS.has(value.toLowerCase())) name = value;
+    }
+  }
+  for (const token of flattened) {
+    const lower = token.toLowerCase();
+    if (lower === "coalition" || lower === "coalition members" || lower.startsWith("leader") || lower.startsWith("coalition leader")) continue;
+    if (lower.includes("shared") || lower.includes("member limit") || lower.includes("coalition name")) continue;
+    const value = cleanCountryName(token);
+    if (!value || value.length < 2 || value.length > 40) continue;
+    if (COALITION_WORDS.has(value.toLowerCase())) continue;
+    if (/\d/.test(value)) continue;
+    if (!members.some((member) => member.toLowerCase() === value.toLowerCase())) members.push(value);
+  }
+  if (leader && !members.some((member) => member.toLowerCase() === leader.toLowerCase())) members.unshift(leader);
+  for (const member of members) {
+    result.diplomacy = result.diplomacy.filter((entry) => entry.nation.toLowerCase() !== member.toLowerCase());
+    result.diplomacy.push({ id: newId(), nation: member, relation: "Coalition", provenance: "observed", observedAt: now });
+  }
+  if (members.length === 0 && !leader && !name) {
+    result.unreadableFields = ["The coalition panel was recognised but no members or leader could be read."];
+    return finalize(result);
+  }
+  result.coalitions = [{
+    id: newId(), name: name || "Coalition", leader, members,
+    sharedMap, sharedIntelligence, provenance: "observed", observedAt: now,
+  }];
+  return finalize(result);
+}
+
+function parseHeraldDate(line) {
+  const text = String(line);
+  const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const day = text.match(/\bday\s*(\d{1,4})\b/i);
+  if (day) return `Day ${day[1]}`;
+  const month = text.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:,?\s*(\d{4}))?\b/i);
+  if (month) return text.slice(month.index, month.index + month[0].length).trim();
+  return null;
+}
+
+function heraldUnitLosses(line) {
+  const losses = {};
+  const text = String(line);
+  const pattern = /(\d[\d,]*)\s+(?:x\s+)?([A-Za-z][A-Za-z .'-]*?)(?=\s*(?:,|;|and\b|\.|$))/g;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const count = Number(match[1].replace(/,/g, ""));
+    if (!Number.isFinite(count) || count <= 0) continue;
+    const unit = match[2].trim().replace(/\s+/g, " ");
+    if (!unit || unit.length < 3) continue;
+    if (/^(casualt|loss|dead|killed|wounded|unit|units|soldier|soldiers|troops)$/i.test(unit)) continue;
+    losses[unit] = (losses[unit] ?? 0) + count;
+  }
+  return losses;
+}
+
+/**
+ * Reads World Herald newspaper rows. Historical losses are stored in
+ * `herald` records and never added to the current army strength.
+ */
+function extractWorldHerald(tokens, now) {
+  const result = baseResult("World Herald");
+  let currentDate = null;
+  let currentDay = null;
+  const push = (entry) => {
+    result.herald.push({
+      id: newId(), date: entry.date ?? currentDate, day: entry.day ?? currentDay,
+      countries: entry.countries ?? [], kind: entry.kind, text: entry.text,
+      subject: entry.subject ?? null, province: entry.province ?? null,
+      target: entry.target ?? null, unitLosses: entry.unitLosses ?? {},
+      casualties: entry.casualties ?? null, source: "World Herald",
+      provenance: "observed", observedAt: now,
+    });
+  };
+  for (const raw of tokens) {
+    const line = String(raw).trim();
+    if (!line) continue;
+    const lower = line.toLowerCase();
+    const date = parseHeraldDate(line);
+    if (date && (line.length <= 48 || lower.includes("herald") || lower.includes("day"))) {
+      if (/^day\s*\d+/i.test(date)) currentDay = date; else currentDate = date;
+      push({ kind: "date", text: line, subject: date, date: currentDate, day: currentDay });
+      continue;
+    }
+    const casualtiesMatch = line.match(/(?:casualties|total casualties|casualty total)\s*[:\-]?\s*([\d,]+)/i)
+      ?? line.match(/([\d,]+)\s+(?:total\s+)?casualties/i);
+    if (casualtiesMatch) {
+      const total = Number(casualtiesMatch[1].replace(/,/g, ""));
+      if (Number.isFinite(total)) {
+        push({ kind: "casualty", text: line, casualties: total, subject: "Casualty total" });
+        continue;
+      }
+    }
+    const capture = line.match(/^(.+?)\s+(?:captured|took|liberated)\s+(.+?)\.?$/i)
+      ?? line.match(/^(.+?)\s+captured\s+by\s+(.+?)\.?$/i);
+    if (capture && /captur|took|liberated/i.test(line)) {
+      const first = cleanCountryName(capture[1]);
+      const second = cleanCountryName(capture[2]);
+      const reversed = /captured\s+by/i.test(line);
+      const country = reversed ? second : first;
+      const province = reversed ? first : second;
+      if (country && province) {
+        push({ kind: "capture", text: line, countries: [country], province, subject: province });
+        continue;
+      }
+    }
+    const declaration = line.match(/^(.+?)\s+declared\s+war\s+on\s+(.+?)\.?$/i);
+    if (declaration) {
+      const attacker = cleanCountryName(declaration[1]);
+      const target = cleanCountryName(declaration[2]);
+      if (attacker && target) {
+        push({ kind: "declaration", text: line, countries: [attacker, target], target, subject: `${attacker} declared war on ${target}` });
+        continue;
+      }
+    }
+    const battle = line.match(/^(?:battle(?: of)?|fight(?: at| in)?|combat(?: at| in)?)\s+(.+?)\.?$/i);
+    if (battle) {
+      push({ kind: "battle", text: line, subject: battle[1], province: cleanCountryName(battle[1]) });
+      continue;
+    }
+    const lossMatch = line.match(/^(.+?)\s+(?:lost|suffered|took)\s+(.+?)\.?$/i);
+    if (lossMatch && /(lost|suffered|took)/i.test(line)) {
+      const country = cleanCountryName(lossMatch[1]);
+      const losses = heraldUnitLosses(lossMatch[2]);
+      if (country && Object.keys(losses).length > 0) {
+        const total = Object.values(losses).reduce((sum, value) => sum + value, 0);
+        push({ kind: "losses", text: line, countries: [country], subject: country, unitLosses: losses, casualties: total });
+        continue;
+      }
+    }
+    if (/lost|casualt|battle|captur|declar|invad|bomb|raid|sunk|destroy/i.test(line) && line.length > 6) {
+      const losses = heraldUnitLosses(line);
+      const countries = [];
+      const countryMatch = line.match(/^([A-Z][\p{L}]+(?:\s+[A-Z][\p{L}]+)*)/u);
+      if (countryMatch) countries.push(countryMatch[1]);
+      push({
+        kind: Object.keys(losses).length ? "losses" : "entry", text: line, countries,
+        subject: countries[0] ?? null, unitLosses: losses,
+        casualties: Object.keys(losses).length ? Object.values(losses).reduce((sum, value) => sum + value, 0) : null,
+      });
+    }
+  }
+  if (result.herald.length === 0) {
+    result.unreadableFields = ["The World Herald panel was recognised but no dates, battles, losses or declarations could be read."];
+  }
+  return finalize(result);
+}
+
+/** Herald rows are history only: they never replace current army strength. */
+export function mergeHeraldHistory(campaign, entries) {
+  campaign.herald = Array.isArray(campaign.herald) ? campaign.herald : [];
+  let added = 0;
+  for (const entry of entries ?? []) {
+    const key = `${entry.kind}|${entry.date ?? entry.day ?? ""}|${entry.subject ?? ""}|${entry.text}`;
+    const exists = campaign.herald.some((existing) => `${existing.kind}|${existing.date ?? existing.day ?? ""}|${existing.subject ?? ""}|${existing.text}` === key);
+    if (exists) continue;
+    campaign.herald.push({ ...entry });
+    added += 1;
+  }
+  return added;
+}
+
+// MARK: - Action Review evidence
+
+/**
+ * Builds the evidence view for one recommendation: supporting records,
+ * captured facts and screenshots, applicable rules, uncertainty and missing
+ * information.
+ */
+export function buildActionReview(campaign, recommendation) {
+  const order = recommendation ?? {};
+  const evidenceIds = new Set(Array.isArray(order.evidence) ? order.evidence : []);
+  const records = [];
+  for (const province of campaign?.provinces ?? []) {
+    if (evidenceIds.has(province.id)) {
+      records.push({ id: province.id, kind: "Province", title: province.name, detail: `Morale ${typeof province.morale === "number" ? `${Math.trunc(province.morale)}%` : "not observed"} · ${province.terrain} · ${province.provenance}`, observedAt: province.observedAt });
+    }
+  }
+  for (const army of campaign?.armies ?? []) {
+    if (evidenceIds.has(army.id)) {
+      const units = (army.units ?? []).map((unit) => `${unit.unit} ×${unit.count}`).join(", ") || "no units recorded";
+      records.push({ id: army.id, kind: "Army", title: army.name, detail: `${army.isFriendly ? "Friendly" : "Enemy"} · ${units}`, observedAt: army.observedAt });
+    }
+  }
+  for (const report of campaign?.intel ?? []) {
+    if (evidenceIds.has(report.id)) {
+      records.push({ id: report.id, kind: "Report", title: report.subject, detail: report.summary, observedAt: report.recordedAt });
+    }
+  }
+  // Captured facts from manual sessions: explicit ids first, then facts whose
+  // subject, title or text names an affected target of this recommendation.
+  const targets = (order.affectedTargets ?? []).map((target) => String(target).toLowerCase()).filter((target) => target.length >= 3);
+  const titleWords = String(order.title ?? campaign?.title ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length >= 5);
+  const screenshots = [];
+  let capturedCount = 0;
+  for (const session of campaign?.captureSessions ?? []) {
+    const frameById = new Map((session.frames ?? []).map((frame) => [frame.id, frame]));
+    for (const fact of session.facts ?? []) {
+      if (fact.removed) continue;
+      const haystack = `${fact.subject ?? ""} ${fact.attribute ?? ""} ${fact.text ?? ""} ${fact.value ?? ""}`.toLowerCase();
+      const linked = evidenceIds.has(fact.id)
+        || targets.some((target) => haystack.includes(target))
+        || (titleWords.length > 0 && titleWords.some((word) => haystack.includes(word)));
+      if (!linked) continue;
+      capturedCount += 1;
+      const frame = frameById.get(fact.frameId);
+      records.push({
+        id: fact.id, kind: `Captured ${fact.kind}`, title: `${fact.subject ?? fact.kind}${fact.attribute ? ` · ${fact.attribute}` : ""}`,
+        detail: `${fact.value ?? fact.text ?? ""}${fact.corrected ? " (corrected)" : ""} · ${session.title || session.panel || "session"}`,
+        observedAt: fact.observedAt,
+      });
+      if (frame?.screenshot) {
+        if (!screenshots.some((item) => item.frameId === frame.id)) {
+          screenshots.push({ frameId: frame.id, capturedAt: frame.capturedAt, panel: frame.panel, source: frame.source || "Capture", image: frame.screenshot });
+        }
+      }
+    }
+  }
+  const rules = applicableRules(order.department ?? "Chief of Staff")
+    .map((id) => COMBAT_AUDIT.find((item) => item.id === id))
+    .filter(Boolean)
+    .map((item) => ({ id: item.id, title: item.title, status: item.status, official: item.official }));
+
+  const missing = [];
+  if (records.length === 0) missing.push("No specific record, captured fact or screenshot supports this recommendation yet.");
+  if (order.status === "Awaiting Information") missing.push("The order was deferred because information was missing.");
+  if (screenshots.length === 0) missing.push("No screenshot is attached to the supporting records.");
+  for (const record of records) {
+    const at = toMs(record.observedAt ?? NaN);
+    if (!Number.isFinite(at)) missing.push(`${record.title}: observation time not recorded.`);
+    else if (!StrategyRules.isFresh(record.observedAt)) missing.push(`${record.title}: observation is older than the freshness window.`);
+  }
+  const unreadable = (campaign?.captureSessions ?? []).flatMap((session) => (session.frames ?? []).flatMap((frame) => frame.unreadableFields ?? []));
+  for (const field of unreadable.slice(0, 3)) missing.push(`Unreadable: ${field}`);
+  if (!order.risk) missing.push("No risk statement is recorded.");
+  if (!order.expectedBenefit) missing.push("No expected benefit is recorded.");
+
+  const confidence = clamp(Number(order.confidence ?? 0), 0, 1);
+  return {
+    records,
+    screenshots,
+    rules,
+    capturedCount,
+    uncertainty: {
+      confidence,
+      label: confidence < 0.4 ? "Low" : confidence < 0.7 ? "Moderate" : "High",
+      note: confidence >= 0.7
+        ? "The recommendation is well supported, but it is advice only and can still be wrong if the screen changed since capture."
+        : "Confidence is limited. Re-capture the relevant panel before acting.",
+    },
+    missing,
+  };
 }
 
 // MARK: - Parsing helpers

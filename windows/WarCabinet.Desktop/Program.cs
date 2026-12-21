@@ -296,6 +296,25 @@ internal sealed class MainForm : Form
                     Reply(id, result is null ? "null" : JsonSerializer.Serialize(result));
                     break;
                 }
+                case "captureWindows":
+                {
+                    Reply(id, JsonSerializer.Serialize(new { windows = WindowCapture.ListWindows() }));
+                    break;
+                }
+                case "captureWindow":
+                {
+                    long handle = 0;
+                    if (root.TryGetProperty("handle", out var handleElement) && handleElement.TryGetInt64(out var parsedHandle))
+                        handle = parsedHandle;
+                    Reply(id, JsonSerializer.Serialize(await WindowCapture.CaptureAsync(handle)));
+                    break;
+                }
+                case "ocrImage":
+                {
+                    var dataUrl = root.TryGetProperty("dataUrl", out var dataElement) ? dataElement.GetString() ?? "" : "";
+                    Reply(id, JsonSerializer.Serialize(await ReadDataUrlWithOcrAsync(dataUrl)));
+                    break;
+                }
                 case "info":
                     Reply(id, JsonSerializer.Serialize(new
                     {
@@ -1957,6 +1976,46 @@ internal sealed class MainForm : Form
             .Where(line => line.Trim().Length > 0)
             .ToList();
         return new { name = Path.GetFileName(dialog.FileName), lines };
+    }
+
+    /// <summary>Runs Windows OCR on a captured PNG data URL, on this PC only.</summary>
+    private async Task<object> ReadDataUrlWithOcrAsync(string dataUrl)
+    {
+        if (_ocr is null)
+            throw new InvalidOperationException(
+                "Windows OCR is not available. Add a language pack under Settings → Time & language → Language.");
+        var comma = dataUrl.IndexOf(',');
+        if (comma < 0) throw new InvalidOperationException("The capture did not contain an image.");
+        var bytes = Convert.FromBase64String(dataUrl[(comma + 1)..]);
+        var started = DateTimeOffset.UtcNow;
+        var temp = Path.Combine(Path.GetTempPath(), $"warcabinet-capture-{Guid.NewGuid():N}.png");
+        try
+        {
+            await File.WriteAllBytesAsync(temp, bytes);
+            var file = await StorageFile.GetFileFromPathAsync(temp);
+            using var stream = await file.OpenAsync(FileAccessMode.Read);
+            var decoder = await BitmapDecoder.CreateAsync(stream);
+            var maxDimension = (uint)(OcrEngine.MaxImageDimension > 0 ? OcrEngine.MaxImageDimension : 2600);
+            var scale = Math.Min(1.0, Math.Min((double)maxDimension / decoder.PixelWidth, (double)maxDimension / decoder.PixelHeight));
+            var width = Math.Max(1u, (uint)Math.Round(decoder.PixelWidth * scale));
+            var height = Math.Max(1u, (uint)Math.Round(decoder.PixelHeight * scale));
+            using var bitmap = await decoder.GetSoftwareBitmapAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                new BitmapTransform { ScaledWidth = width, ScaledHeight = height },
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage);
+            var result = await _ocr.RecognizeAsync(bitmap);
+            var lines = result.Lines
+                .Select(line => string.Join(" ", line.Words.Select(word => word.Text)))
+                .Where(line => line.Trim().Length > 0)
+                .ToList();
+            return new { lines, ms = (long)(DateTimeOffset.UtcNow - started).TotalMilliseconds };
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { /* best effort */ }
+        }
     }
 
     // MARK: Helpers

@@ -37,7 +37,7 @@ jobs:
       - name: Run the web engine tests
         run: node web/tests/run.mjs
       - name: Check the web app scripts parse
-        run: node --check web/app.js && node --check web/engine.js && node --check web/interchange.js && node --check web/diagnostics.js && node --check web/backend.js && node --check web/native.js && node --check web/sw.js
+        run: node --check web/app.js && node --check web/engine.js && node --check web/capture.js && node --check web/rules-audit.js && node --check web/interchange.js && node --check web/diagnostics.js && node --check web/backend.js && node --check web/native.js && node --check web/sw.js
 
   desktop:
     name: Windows 11 host, installer and portable

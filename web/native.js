@@ -53,6 +53,15 @@ export const native = {
   listBackups: () => call("listBackups"),
   /** Reads a screenshot file with Windows OCR. Resolves { name, lines } or null. */
   readScreenshot: () => call("ocr"),
+  /** Lists visible top-level windows on this PC for the Capture Intelligence picker. */
+  captureWindows: () => call("captureWindows"),
+  /**
+   * Captures one selected game window (explicit user action only) and resolves
+   * { ok, handle, title, process, capturedAt, width, height, dataUrl } or { ok:false, error }.
+   */
+  captureWindow: (handle) => call("captureWindow", { handle }),
+  /** Runs Windows OCR on a captured PNG data URL. Resolves { lines, ms } or rejects. */
+  ocrImage: (dataUrl) => call("ocrImage", { dataUrl }),
   /** Tells the host that the campaign data changed, so it can back it up. */
   dataChanged: (text) => (hasNativeHost ? call("dataChanged", { text }).catch(() => {}) : Promise.resolve()),
   /** The desktop shell's version and data folder, for the About panel. */

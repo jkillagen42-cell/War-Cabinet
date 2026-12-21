@@ -294,6 +294,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--brass-dim);
 .map-province { background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: 11px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
 .map-province.owned { border-color: rgba(95, 191, 114, 0.35); }
 
+/* Capture Intelligence */
+.sidebar-capture { margin-top: 10px; padding: 10px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--surface-sunken); display: flex; flex-direction: column; gap: 7px; }
+.sidebar-capture button { min-height: 34px; font-size: 12px; }
+.capture-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.capture-thumb { margin: 0; background: var(--surface-raised); border: 1px solid var(--hairline); border-radius: 9px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.capture-thumb img { width: 100%; height: auto; max-height: 180px; object-fit: contain; border-radius: 6px; background: var(--surface-sunken); }
+.capture-thumb-placeholder { min-height: 70px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--surface-sunken); }
+
 /* Desktop command centre */
 .sidebar-brand { padding: 6px 8px 14px; margin-bottom: 6px; border-bottom: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 3px; }
 .nav-item { width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 42px; padding: 9px 11px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--ink-secondary); font-size: 13px; font-weight: 600; text-align: left; }
